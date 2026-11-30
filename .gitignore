@@ -1,0 +1,14 @@
+# personal, machine-specific — created by setup.py
+config.json
+subjects.json
+scripts/generated/
+library/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# os
+.DS_Store

@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""Shared library for the science_library_agent.
+
+Pure Python standard library only -- no third-party deps, so the unattended
+scheduled job has nothing to break. Sources:
+  * arXiv Atom API            (method subjects; keyword + category)
+  * Europe PMC REST API       (bio subjects; PubMed + bioRxiv/medRxiv preprints)
+
+Record schema (one JSON object per line in <LibraryDir>/<Subject>/metadata.jsonl):
+  id, title, summary(=abstract), abstract, authors, year, source, url, doi,
+  categories, subject, class, reason, scores{}, important, added_at,
+  full_text_path(null)
+
+All paths are resolved from a config file (config.json at the repo root, or the
+path in the SLA_CONFIG env var). See config.example.json.
+"""
+import json, os, re, sys, time, html, urllib.request, urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+# ---------------------------------------------------------------------------- config
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo/
+CONFIG_PATH = os.environ.get("SLA_CONFIG") or os.path.join(REPO_ROOT, "config.json")
+
+
+def _config():
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH) as f:
+                return json.load(f)
+        except Exception:  # noqa
+            return {}
+    return {}
+
+
+_CFG = _config()
+
+
+def _expand(p):
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(p))) if p else p
+
+
+# LIBRARY_DIR holds the corpus (one folder per subject), the state index, and logs.
+LIBRARY_DIR = _expand(_CFG.get("library_dir") or os.path.join(REPO_ROOT, "library"))
+ROOT = LIBRARY_DIR  # back-compat name used throughout this module
+SUBJECTS_PATH = _expand(_CFG.get("subjects_path") or os.path.join(REPO_ROOT, "subjects.json"))
+STATE_DIR = os.path.join(LIBRARY_DIR, ".state")
+STATE_PATH = os.path.join(STATE_DIR, "state.json")
+DAILY_DIR = os.path.join(LIBRARY_DIR, "_daily")
+PYTHON_BIN = _CFG.get("python_bin") or sys.executable or "python3"
+
+# --- Review/recommendation surface ----------------------------------------------
+# If "vault_agent_dir" is set (Obsidian users), reviews + recs live there so you
+# can write notes in Obsidian; otherwise they live under the library's _daily/.
+_vault = _CFG.get("vault_agent_dir")
+if _vault:
+    VAULT_AGENT_DIR = _expand(_vault)
+    VAULT_REVIEWS_RELPATH = _CFG.get("vault_reviews_relpath") or "Reviews"
+else:
+    VAULT_AGENT_DIR = DAILY_DIR
+    VAULT_REVIEWS_RELPATH = "Reviews"
+VAULT_REVIEWS_DIR = os.path.join(VAULT_AGENT_DIR, "Reviews")          # watched note folder
+VAULT_REVIEWS_FILE = os.path.join(VAULT_AGENT_DIR, "Reviews.md")       # single-file quick jots
+VAULT_REC_FILE = os.path.join(VAULT_AGENT_DIR, "Recommendations.md")   # running rec log
+
+UA = {"User-Agent": "science-library-agent/1.0 (+https://github.com/architvasan/science_library_agent)"}
+
+
+# ----------------------------------------------------------------------------- http
+def _get(url, timeout=40, retries=3):
+    last = None
+    for i in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except Exception as e:  # noqa
+            last = e
+            time.sleep(2 * (i + 1))
+    raise last
+
+
+def _clean(txt):
+    if not txt:
+        return ""
+    txt = re.sub(r"<[^>]+>", "", txt)          # strip html tags (europepmc sup/italic)
+    txt = html.unescape(txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
+# ----------------------------------------------------------------------------- config / state
+def load_subjects():
+    with open(SUBJECTS_PATH) as f:
+        return json.load(f)["subjects"]
+
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH) as f:
+            return json.load(f)
+    return {"seen": {}, "last_corpus_build": None, "last_daily_run": None,
+            "last_rec_class": "bio", "rec_history": [], "daily_runs": 0}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, STATE_PATH)
+
+
+def norm_key(rec):
+    """Stable dedup key: prefer DOI, else normalized id, else normalized title."""
+    if rec.get("doi"):
+        return "doi:" + rec["doi"].lower().strip()
+    if rec.get("id"):
+        return rec["id"].lower().strip()
+    return "title:" + re.sub(r"[^a-z0-9]", "", (rec.get("title") or "").lower())[:80]
+
+
+# ----------------------------------------------------------------------------- arXiv
+def fetch_arxiv(cats, terms, max_results=40, sleep=3.0):
+    cat_q = " OR ".join(f"cat:{c}" for c in cats)
+    term_q = " OR ".join(f'abs:"{t}"' for t in terms)
+    search = f"({cat_q}) AND ({term_q})"
+    params = urllib.parse.urlencode({
+        "search_query": search, "start": 0, "max_results": max_results,
+        "sortBy": "submittedDate", "sortOrder": "descending"})
+    data = _get("http://export.arxiv.org/api/query?" + params)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    root = ET.fromstring(data)
+    out = []
+    for e in root.findall("a:entry", ns):
+        raw_id = (e.find("a:id", ns).text or "").strip()
+        arxiv_id = raw_id.rsplit("/", 1)[-1]
+        pub = (e.find("a:published", ns).text or "")[:10]
+        year = int(pub[:4]) if pub[:4].isdigit() else None
+        authors = [ _clean(a.find("a:name", ns).text) for a in e.findall("a:author", ns) ]
+        doi_el = e.find("{http://arxiv.org/schemas/atom}doi")
+        cats_el = [c.get("term") for c in e.findall("a:category", ns)]
+        out.append({
+            "id": "arxiv:" + arxiv_id,
+            "title": _clean(e.find("a:title", ns).text),
+            "abstract": _clean(e.find("a:summary", ns).text),
+            "authors": authors[:12],
+            "year": year, "date": pub,
+            "source": "arxiv",
+            "url": f"https://arxiv.org/abs/{arxiv_id}",
+            "doi": _clean(doi_el.text) if doi_el is not None else None,
+            "categories": cats_el,
+        })
+    time.sleep(sleep)  # arXiv politeness
+    return out
+
+
+# ----------------------------------------------------------------------------- Europe PMC
+def fetch_europepmc(terms, max_results=40, year_floor=None, sleep=1.0):
+    term_q = " OR ".join(f'"{t}"' for t in terms)
+    query = f"({term_q})"
+    if year_floor:
+        yrs = " OR ".join(f"PUB_YEAR:{y}" for y in range(year_floor, datetime.now().year + 2))
+        query += f" AND ({yrs})"
+    params = urllib.parse.urlencode({
+        "query": query, "format": "json", "pageSize": max_results,
+        "resultType": "core", "sort": "P_PDATE_D desc"})
+    data = _get("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + params)
+    j = json.loads(data)
+    out = []
+    for r in j.get("resultList", {}).get("result", []):
+        src = r.get("source")
+        pmid = r.get("pmid")
+        doi = r.get("doi")
+        ext = r.get("fullTextIdList", {})
+        if r.get("pmcid"):
+            url = f"https://europepmc.org/article/PMC/{r['pmcid']}"
+        elif doi:
+            url = f"https://doi.org/{doi}"
+        elif pmid:
+            url = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
+        else:
+            url = f"https://europepmc.org/article/{src}/{r.get('id')}"
+        yr = r.get("pubYear")
+        out.append({
+            "id": f"{src}:{r.get('id')}",
+            "title": _clean(r.get("title")),
+            "abstract": _clean(r.get("abstractText")),
+            "authors": [a.strip() for a in (r.get("authorString") or "").split(",") if a.strip()][:12],
+            "year": int(yr) if str(yr).isdigit() else None,
+            "date": r.get("firstPublicationDate") or "",
+            "source": "preprint" if src in ("PPR",) else "pubmed" if src == "MED" else (src or "europepmc"),
+            "url": url,
+            "doi": doi,
+            "categories": [r.get("pubType")] if r.get("pubType") else [],
+            "is_preprint": src == "PPR",
+        })
+    time.sleep(sleep)
+    return out
+
+
+# ----------------------------------------------------------------------------- relevance heuristic
+def relevance_score(rec, terms):
+    """Cheap 0-1 keyword-overlap score to pre-rank candidates before (optional)
+    qualitative LLM scoring. Not the final judgement -- just ordering."""
+    text = ((rec.get("title") or "") + " " + (rec.get("abstract") or "")).lower()
+    if not text.strip():
+        return 0.0
+    hits = 0
+    for t in terms:
+        toks = [w for w in re.split(r"\W+", t.lower()) if len(w) > 2]
+        if toks and all(w in text for w in toks):
+            hits += 1
+        elif any(w in text for w in toks):
+            hits += 0.3
+    base = min(1.0, hits / max(1, len(terms) * 0.6))
+    title_hit = any(all(w in (rec.get("title") or "").lower() for w in re.split(r"\W+", t.lower()) if len(w) > 2) for t in terms)
+    return min(1.0, base + (0.15 if title_hit else 0.0))
+
+
+# ----------------------------------------------------------------------------- fetch per subject
+def fetch_subject(name, cfg, per_source=40):
+    recs = []
+    srcs = cfg.get("sources", {})
+    all_terms = []
+    for sname, scfg in srcs.items():
+        all_terms += scfg.get("terms", [])
+        try:
+            if sname == "arxiv":
+                recs += fetch_arxiv(scfg.get("cats", []), scfg.get("terms", []), per_source)
+            elif sname == "europepmc":
+                recs += fetch_europepmc(scfg.get("terms", []), per_source, year_floor=2024)
+        except Exception as e:  # noqa
+            print(f"  [warn] {name}/{sname} fetch failed: {e!r}")
+    # dedup within subject
+    seen, uniq = set(), []
+    for r in recs:
+        k = norm_key(r)
+        if k in seen:
+            continue
+        seen.add(k)
+        if not r.get("abstract"):
+            continue  # need an abstract to judge/store
+        r["subject"] = name
+        r["class"] = cfg.get("class", "method")
+        r["_relevance"] = round(relevance_score(r, all_terms), 3)
+        uniq.append(r)
+    uniq.sort(key=lambda r: (r["_relevance"], r.get("date") or ""), reverse=True)
+    return uniq
+
+
+# ----------------------------------------------------------------------------- write records
+def metadata_path(subject):
+    return os.path.join(ROOT, subject, "metadata.jsonl")
+
+
+def existing_keys(subject):
+    keys = set()
+    p = metadata_path(subject)
+    if os.path.exists(p):
+        with open(p) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    keys.add(norm_key(json.loads(line)))
+                except Exception:  # noqa
+                    pass
+    return keys
+
+
+def to_record(rec, reason="", scores=None, important=False):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return {
+        "id": rec["id"],
+        "title": rec["title"],
+        "summary": rec.get("abstract", ""),
+        "abstract": rec.get("abstract", ""),
+        "authors": rec.get("authors", []),
+        "year": rec.get("year"),
+        "source": rec.get("source"),
+        "url": rec.get("url"),
+        "doi": rec.get("doi"),
+        "categories": rec.get("categories", []),
+        "subject": rec.get("subject"),
+        "class": rec.get("class"),
+        "reason": reason or "corpus fetch",
+        "scores": scores or {},
+        "relevance_pre": rec.get("_relevance"),
+        "important": important,
+        "full_text_path": None,
+        "added_at": now,
+    }
+
+
+# ----------------------------------------------------------------------------- subject guessing
+def guess_subject(text):
+    """Best-match subject for a free-form note, by keyword overlap against each
+    subject's search terms. Returns (subject_name, class, score 0-1)."""
+    subjects = load_subjects()
+    best, best_score = None, 0.0
+    for name, cfg in subjects.items():
+        terms = []
+        for scfg in cfg.get("sources", {}).values():
+            terms += scfg.get("terms", [])
+        s = relevance_score({"title": "", "abstract": text}, terms)
+        if s > best_score:
+            best, best_score = name, s
+    if not best:
+        return None, None, 0.0
+    return best, subjects[best].get("class", "method"), round(best_score, 3)
+
+
+# ----------------------------------------------------------------------------- Obsidian notes
+_FM_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.DOTALL)
+
+
+def parse_note(text):
+    """Tolerant parser for an Obsidian markdown note. Returns (frontmatter dict, body).
+    Handles simple `key: value`, `tags: [a, b]`, and inline/`- ` lists. Notes with
+    no frontmatter (free-form user notes) return ({}, whole text)."""
+    m = _FM_RE.match(text)
+    if not m:
+        return {}, text.strip()
+    fm_raw, body = m.group(1), m.group(2)
+    fm, key = {}, None
+    for line in fm_raw.splitlines():
+        if not line.strip():
+            continue
+        if re.match(r"^\s*-\s+", line) and key:  # list item continuation
+            fm.setdefault(key, [])
+            if isinstance(fm[key], list):
+                fm[key].append(line.strip()[1:].strip().strip('"\''))
+            continue
+        mm = re.match(r"^([A-Za-z0-9_\-]+)\s*:\s*(.*)$", line)
+        if not mm:
+            continue
+        key, val = mm.group(1).strip(), mm.group(2).strip()
+        if val == "":
+            fm[key] = ""  # may become a list via following "- " items
+        elif val.startswith("[") and val.endswith("]"):
+            fm[key] = [x.strip().strip('"\'') for x in val[1:-1].split(",") if x.strip()]
+        else:
+            fm[key] = val.strip('"\'')
+    return fm, body.strip()
+
+
+_SECTION_PATTERNS = {
+    "Review": r"(?:my\s+)?review",
+    "More like this": r"more\s+like\s+this",
+    "Less like this": r"less\s+like\s+this",
+}
+
+
+def _clean_segment(seg):
+    return "\n".join(l for l in seg.splitlines()
+                     if not l.strip().startswith("<!--")).strip()
+
+
+def extract_sections(body):
+    """Find the user's 'Review'/'My Review', 'More like this', 'Less like this'
+    sections at ANY heading level (## or ### both work). Returns {canon: text}."""
+    out = {}
+    for canon, pat in _SECTION_PATTERNS.items():
+        m = re.search(rf"^#{{1,6}}\s+{pat}\s*$\n(.*?)(?=^#{{1,6}}\s|\Z)", body,
+                      re.DOTALL | re.MULTILINE | re.IGNORECASE)
+        if m:
+            seg = _clean_segment(m.group(1))
+            if seg:
+                out[canon] = seg
+    return out
+
+
+def strip_boilerplate(body):
+    """Body minus agent-generated callouts (> [!tip]/[!abstract] ...), html
+    comments, and markdown heading lines — leaving the human's prose."""
+    keep = []
+    for l in body.splitlines():
+        s = l.strip()
+        if s.startswith(">") or s.startswith("<!--") or re.match(r"^#{1,6}\s", s):
+            continue
+        keep.append(l)
+    return "\n".join(keep).strip()
+
+
+def review_text(fm, body):
+    """The human's opinion text for a note: the explicit Review section if there
+    is one, else the whole body with agent boilerplate stripped."""
+    sec = extract_sections(body)
+    if sec.get("Review"):
+        return sec["Review"]
+    return strip_boilerplate(body)
+
+
+def note_is_reviewed(fm, body):
+    """A note counts as feedback if the human engaged with it."""
+    if (fm.get("status") or "").lower() in ("read", "couldnt-obtain", "couldn't-obtain"):
+        return True
+    if (fm.get("verdict") or "").strip():
+        return True
+    if extract_sections(body):
+        return True
+    if strip_boilerplate(body).strip():   # any real prose = a note the user wrote
+        return True
+    return False
+
+
+def iter_review_notes():
+    """Yield (path, frontmatter, body) for every .md in the watched Reviews folder."""
+    if not os.path.isdir(VAULT_REVIEWS_DIR):
+        return
+    for fn in sorted(os.listdir(VAULT_REVIEWS_DIR)):
+        if not fn.endswith(".md"):
+            continue
+        p = os.path.join(VAULT_REVIEWS_DIR, fn)
+        try:
+            with open(p) as f:
+                fm, body = parse_note(f.read())
+            yield p, fm, body
+        except Exception:  # noqa
+            continue
+
+
+def build_review_digest(limit=25):
+    """Collect human feedback from (a) the Reviews/ note folder and (b) the
+    single Reviews.md file, newest first, as a compact markdown digest the daily
+    agent reads. Also surfaces any 'couldn't obtain' requests explicitly."""
+    items, couldnt = [], []
+    for path, fm, body in iter_review_notes():
+        if not note_is_reviewed(fm, body):
+            continue
+        title = fm.get("title") or os.path.splitext(os.path.basename(path))[0]
+        mtime = os.path.getmtime(path)
+        sections = extract_sections(body)
+        review_txt = review_text(fm, body)
+        status = (fm.get("status") or "").lower()
+        entry = {
+            "title": title, "verdict": fm.get("verdict", ""), "status": status,
+            "subject": fm.get("subject", ""), "url": fm.get("url", ""),
+            "review": review_txt.strip()[:2500],
+            "more": sections.get("More like this", ""),
+            "less": sections.get("Less like this", ""),
+            "mtime": mtime, "source_note": os.path.basename(path),
+        }
+        items.append(entry)
+        if status in ("couldnt-obtain", "couldn't-obtain"):
+            couldnt.append(title)
+    items.sort(key=lambda e: e["mtime"], reverse=True)
+    items = items[:limit]
+
+    # single-file quick jots
+    quick = ""
+    if os.path.exists(VAULT_REVIEWS_FILE):
+        with open(VAULT_REVIEWS_FILE) as f:
+            raw = f.read()
+        after = raw.split("newest first. -->", 1)
+        quick = (after[1] if len(after) > 1 else raw).strip()
+        if quick.startswith("<!--"):
+            quick = ""
+
+    lines = ["# Review digest (human feedback — the primary steering signal)\n"]
+    if couldnt:
+        lines.append("## ⚠ Could-not-obtain — make today's recommendation replace one of these:")
+        for t in couldnt:
+            lines.append(f"- {t}")
+        lines.append("")
+    if items:
+        lines.append("## Recent paper notes (newest first)")
+        for e in items:
+            head = f"### {e['title']}"
+            meta = " · ".join(x for x in [e['verdict'], e['status'], e['subject']] if x)
+            if meta:
+                head += f"  ({meta})"
+            lines.append(head)
+            if e["review"]:
+                lines.append(e["review"])
+            if e["more"]:
+                lines.append(f"**More like this:** {e['more']}")
+            if e["less"]:
+                lines.append(f"**Less like this:** {e['less']}")
+            lines.append("")
+    if quick:
+        lines.append("## Quick jots (Reviews.md)")
+        lines.append(quick)
+    if len(lines) == 1:
+        lines.append("_No human feedback yet — select on relevance + known priorities._")
+    return "\n".join(lines), {"n_notes": len(items), "couldnt_obtain": couldnt}
+
+
+def write_recommendation_stub(rec):
+    """Create a review stub note in the vault for today's recommendation so the
+    user can just fill in '## My Review'. Returns the note path."""
+    os.makedirs(VAULT_REVIEWS_DIR, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    safe = re.sub(r"[^\w\s\-]", "", rec.get("title", "untitled"))[:80].strip()
+    path = os.path.join(VAULT_REVIEWS_DIR, f"{today} - {safe}.md")
+    if os.path.exists(path):
+        return path  # don't clobber a note already being edited
+    authors = rec.get("authors", [])
+    fm = [
+        "---", "type: paper-review", "status: to-read", "verdict: ",
+        f"date_recommended: {today}", f"class: {rec.get('class','')}",
+        f"subject: {rec.get('subject','')}",
+        f"title: \"{rec.get('title','').replace(chr(34), chr(39))}\"",
+        f"authors: [{', '.join(a.replace(',', '') for a in authors[:10])}]",
+        f"year: {rec.get('year','')}", f"source: {rec.get('source','')}",
+        f"url: {rec.get('url','')}", f"doi: {rec.get('doi') or ''}",
+        f"tags: [paper, paper-agent, {rec.get('class','')}]", "---", "",
+    ]
+    body = [
+        f"# {rec.get('title','')}",
+        "",
+        f"> [!tip] Why recommended ({today}, {rec.get('class','')} day)",
+        f"> {rec.get('pitch','').strip()}",
+        "",
+        "> [!abstract] Abstract",
+        "> " + (rec.get("abstract", "") or "(not available)").replace("\n", " "),
+        "",
+        "## My Review",
+        "<!-- Write your notes here. Set `status` (read / couldnt-obtain) and "
+        "`verdict` (loved / liked / meh / disliked) in the properties panel above. -->",
+        "",
+        "## More like this",
+        "",
+        "## Less like this",
+        "",
+    ]
+    with open(path, "w") as f:
+        f.write("\n".join(fm) + "\n".join(body))
+    return path
+
+
+def append_records(subject, records, state):
+    """Append a list of final records to the subject's metadata.jsonl and update
+    the global seen index. Returns count actually written (after dedup)."""
+    os.makedirs(os.path.join(ROOT, subject), exist_ok=True)
+    seen_global = state.setdefault("seen", {})
+    seen_subject = existing_keys(subject)
+    written = 0
+    with open(metadata_path(subject), "a") as f:
+        for rec in records:
+            k = norm_key(rec)
+            if k in seen_global or k in seen_subject:
+                continue
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            seen_global[k] = {"subject": subject, "added_at": rec.get("added_at")}
+            seen_subject.add(k)
+            written += 1
+    return written

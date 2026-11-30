@@ -1,0 +1,45 @@
+{
+  "_comment": "Your subjects. One folder per subject is created in the library. class = bio|method (used ONLY for the daily recommendation's bio/method alternation). sources route to arXiv (keyword+category, best for CS/physics/quant methods) and/or europepmc (PubMed + bioRxiv/medRxiv preprints, best for life sciences; returns abstracts). Edit terms freely. This is a GENERIC starter set — replace it with your own fields. See examples/subjects/ for a real 14-subject research config.",
+  "subjects": {
+    "MachineLearning": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.LG", "cs.AI", "stat.ML"],
+          "terms": ["representation learning", "foundation model", "self-supervised learning", "generative model", "transformer architecture"]}
+      }
+    },
+    "Genomics": {
+      "class": "bio",
+      "sources": {
+        "europepmc": {"terms": ["single-cell genomics", "gene regulatory network", "genome-wide association", "functional genomics", "epigenomics"]}
+      }
+    },
+    "Neuroscience": {
+      "class": "bio",
+      "sources": {
+        "europepmc": {"terms": ["neural circuit", "neurodegeneration", "synaptic plasticity", "neural coding", "connectomics"]}
+      }
+    },
+    "Robotics": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.RO", "cs.AI", "cs.LG"],
+          "terms": ["robot learning", "manipulation policy", "sim-to-real", "imitation learning robotics", "legged locomotion"]}
+      }
+    },
+    "ClimateScience": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["physics.ao-ph", "cs.LG", "stat.AP"],
+          "terms": ["climate model", "weather forecasting machine learning", "earth system model", "climate downscaling"]},
+        "europepmc": {"terms": ["climate change impact", "carbon cycle"]}
+      }
+    },
+    "Immunology": {
+      "class": "bio",
+      "sources": {
+        "europepmc": {"terms": ["T cell receptor", "antibody repertoire", "immune checkpoint", "innate immunity", "vaccine immunology"]}
+      }
+    }
+  }
+}

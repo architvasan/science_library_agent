@@ -1,0 +1,107 @@
+{
+  "_comment": "Per-subject config. class = bio|method (used ONLY for the daily recommendation bio/method alternation). sources route to arXiv (keyword+category) and/or Europe PMC (PubMed + bioRxiv/medRxiv preprints, keyword-searchable, returns abstracts). Edit terms freely to retune relevance.",
+  "subjects": {
+    "AgenticWorkflows": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.AI", "cs.MA", "cs.LG", "cs.CL"],
+          "terms": ["agentic workflow", "LLM agent", "multi-agent system", "autonomous agent", "language model tool use", "agent orchestration"]}
+      }
+    },
+    "AutonomousLaboratories": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.AI", "cs.LG", "cond-mat.mtrl-sci", "physics.chem-ph"],
+          "terms": ["self-driving laboratory", "autonomous experimentation", "closed-loop discovery", "robotic chemistry", "active learning experiment design"]},
+        "europepmc": {"terms": ["self-driving laboratory", "autonomous experimentation", "closed-loop materials discovery"]}
+      }
+    },
+    "CancerProteins": {
+      "class": "bio",
+      "sources": {
+        "europepmc": {"terms": ["oncoprotein structure", "cancer driver protein", "tumor suppressor", "KRAS inhibitor", "p53 reactivation", "oncogenic signaling protein"]}
+      }
+    },
+    "CollectiveVariableDiscovery": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["physics.chem-ph", "physics.comp-ph", "cond-mat.stat-mech", "stat.ML", "q-bio.BM"],
+          "terms": ["collective variable", "reaction coordinate", "committor", "learned enhanced sampling variable", "slow collective mode"]}
+      }
+    },
+    "EnzymeDesign": {
+      "class": "bio",
+      "sources": {
+        "arxiv": {"cats": ["q-bio.BM", "cs.LG"],
+          "terms": ["de novo enzyme design", "enzyme engineering machine learning", "catalytic protein design"]},
+        "europepmc": {"terms": ["de novo enzyme design", "enzyme engineering", "computational enzyme catalysis", "directed evolution enzyme"]}
+      }
+    },
+    "MolecularDynamics": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["physics.chem-ph", "physics.comp-ph", "physics.bio-ph", "q-bio.BM", "cond-mat.soft"],
+          "terms": ["molecular dynamics simulation", "enhanced sampling", "free energy calculation", "machine learning force field", "coarse-grained simulation"]}
+      }
+    },
+    "MultiObjectiveOptimization": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.NE", "cs.LG", "math.OC", "stat.ML"],
+          "terms": ["multi-objective optimization", "Pareto front", "multi-objective Bayesian optimization", "evolutionary multi-objective", "Pareto efficient design"]}
+      }
+    },
+    "MultiscaleModeling": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["physics.comp-ph", "physics.chem-ph", "cond-mat.soft", "q-bio.BM"],
+          "terms": ["multiscale modeling", "coarse-grained model", "scale bridging simulation", "QM/MM", "multiscale machine learning"]}
+      }
+    },
+    "NMNAT-2": {
+      "class": "bio",
+      "sources": {
+        "europepmc": {"terms": ["NMNAT2", "Wallerian degeneration", "SARM1 axon degeneration", "axon survival NAD", "NMNAT2 neurodegeneration"]}
+      }
+    },
+    "ProteinBinderDesign": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["q-bio.BM", "cs.LG"],
+          "terms": ["protein binder design", "de novo binder", "RFdiffusion", "minibinder", "peptide binder design", "diffusion protein design"]},
+        "europepmc": {"terms": ["de novo protein binder design", "designed protein binder", "miniprotein binder"]}
+      }
+    },
+    "ProteinFunctionPrediction": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["q-bio.BM", "cs.LG", "q-bio.QM"],
+          "terms": ["protein function prediction", "protein language model function", "GO term prediction protein", "enzyme function prediction", "functional annotation protein"]},
+        "europepmc": {"terms": ["protein function prediction machine learning"]}
+      }
+    },
+    "ProteinProteinInteraction": {
+      "class": "bio",
+      "sources": {
+        "arxiv": {"cats": ["q-bio.BM", "cs.LG"],
+          "terms": ["protein-protein interaction prediction", "protein interface design", "protein complex prediction"]},
+        "europepmc": {"terms": ["protein-protein interaction", "protein complex structure", "interactome", "protein interface"]}
+      }
+    },
+    "ProteinStructurePrediction": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["q-bio.BM", "cs.LG"],
+          "terms": ["protein structure prediction", "AlphaFold", "protein folding deep learning", "co-folding", "protein structure diffusion"]},
+        "europepmc": {"terms": ["protein structure prediction deep learning", "AlphaFold"]}
+      }
+    },
+    "SparseAutoencoders": {
+      "class": "method",
+      "sources": {
+        "arxiv": {"cats": ["cs.LG", "cs.CL", "cs.AI"],
+          "terms": ["sparse autoencoder", "mechanistic interpretability", "dictionary learning features", "feature disentanglement neural network", "superposition interpretability"]}
+      }
+    }
+  }
+}

@@ -1,0 +1,158 @@
+# science_library_agent
+
+An autonomous literature agent that builds and curates a personal science library,
+and hands you **one paper to read every day**. It runs on your own
+[Claude Code](https://claude.com/claude-code) and learns from the reviews you write.
+
+- **Seeds a corpus** of recent, relevant papers across subjects you define (~300 to start).
+- **Adds N new papers a day** (default 10), de-duplicated against everything you already have.
+- **Recommends one paper a day to actually read**, alternating between
+  **biology-focused** and **method-development** papers.
+- **Selects on five criteria** — subject relevance, reading clarity, scientific
+  validity, excitement, and novelty — tuned by your feedback.
+- **Learns from your reviews**: write a note per paper (plain Markdown, or in
+  Obsidian), and the next day's picks adapt to what you liked, disliked, or couldn't get.
+
+Metadata + abstracts are stored (no PDFs); paywalled papers are fair game — you
+download the ones you want to read. The paper-fetching layer is **pure Python
+standard library** (arXiv + Europe PMC), so the scheduled job has no dependencies
+to break. The only external tool is the Claude Code CLI, used once a day for the
+qualitative selection.
+
+## How it works
+
+```
+                      ┌─────────────── scheduled daily (launchd / cron) ───────────────┐
+  arXiv  ─┐           │  fetch_candidates  →  enrich_notes  →  read_reviews (digest)    │
+  Europe  ├─ fetch ──▶│                                   ↓                              │
+  PMC    ─┘           │          headless `claude -p`  (scores on 5 criteria,           │
+                      │           reads your review digest, picks N + 1)                │
+                      │                                   ↓                              │
+                      │   add_papers → corpus metadata.jsonl + daily recommendation     │
+                      └──────────────────────────────┬───────────────────────────────┘
+                                                      ▼
+                              you read the 1 recommendation, write a review
+                                  (Markdown note; Obsidian optional)  ──┐
+                                                      ▲                 │
+                                                      └─────────────────┘  feeds tomorrow
+```
+
+## Requirements
+- macOS or Linux, Python 3.9+ (standard library only — no `pip install` needed)
+- [Claude Code](https://claude.com/claude-code) CLI (`claude`), authenticated
+- Internet access (arXiv + Europe PMC APIs)
+
+## Quickstart
+```bash
+git clone https://github.com/architvasan/science_library_agent.git
+cd science_library_agent
+
+# edit your fields first (or let setup copy the generic starter)
+cp subjects.example.json subjects.json     # then edit subjects.json
+
+# create the library, config, review folder, and scheduler; seed ~300 papers
+python3 scripts/setup.py --library-dir ~/science_library --seed
+```
+Then enable the daily run (setup.py prints the exact commands):
+
+**macOS (launchd):**
+```bash
+cp scripts/generated/com.sciencelibrary.agent.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sciencelibrary.agent.plist
+launchctl kickstart gui/$(id -u)/com.sciencelibrary.agent     # run once now (optional)
+```
+> Use `bootstrap`, not the deprecated `launchctl load` (which errors with
+> `Load failed: 5: Input/output error` on recent macOS).
+
+**Linux (cron):** add the line setup.py prints to `crontab -e`.
+
+Run a full cycle any time without the scheduler:
+```bash
+scripts/daily_run.sh                 # fetch + enrich + digest + select + commit
+scripts/daily_run.sh --fetch-only    # everything except the Claude step (no LLM, no cost)
+```
+
+## Defining your subjects
+Edit `subjects.json` (one folder per subject is created in the library):
+```json
+{
+  "subjects": {
+    "MachineLearning": {
+      "class": "method",
+      "sources": { "arxiv": { "cats": ["cs.LG","cs.AI"],
+        "terms": ["foundation model","self-supervised learning"] } }
+    },
+    "Immunology": {
+      "class": "bio",
+      "sources": { "europepmc": { "terms": ["T cell receptor","antibody repertoire"] } }
+    }
+  }
+}
+```
+- `class` is `bio` or `method` — used **only** to alternate the daily recommendation.
+- `arxiv` (keyword + category) suits CS / physics / quantitative methods;
+  `europepmc` (PubMed + bioRxiv/medRxiv, returns abstracts) suits the life sciences.
+  A subject can use both.
+- A real, worked 14-subject config is in `examples/subjects/protein-ml-hpc.json`.
+
+## Writing reviews (the feedback loop)
+Each run drops the day's pick into `Recommendations.md` and a **review stub** in the
+`Reviews/` folder. Read the paper, then fill in your take:
+
+```markdown
+## My Review
+Clear and genuinely novel, but the sample size is tiny — I'd want this at 1000×
+the scale before trusting it.
+
+## More like this
+mechanistic interpretability of structure models
+
+## Less like this
+leaderboard-chasing benchmark papers
+```
+Set `status: read` / `verdict: liked` in the frontmatter (or Obsidian Properties).
+You can also drop in notes on papers **you** found — plain prose works; it gets
+enriched into a proper record automatically. `status: couldnt-obtain` makes the
+next recommendation a replacement.
+
+Using Obsidian? See [docs/obsidian.md](docs/obsidian.md).
+
+## Layout
+```
+science_library_agent/            # this repo (the tool)
+├── src/            paperlib.py, fetch_candidates.py, build_corpus.py,
+│                   enrich_notes.py, read_reviews.py, add_papers.py,
+│                   config_env.py, agent_prompt.md
+├── scripts/        setup.py, daily_run.sh  (+ generated/ scheduler files)
+├── docs/           obsidian.md, templates/
+├── examples/       subjects/  (worked configs)
+├── config.example.json, subjects.example.json
+
+~/science_library/                # your library (configurable; gitignored if inside the repo)
+├── <Subject>/metadata.jsonl      # the corpus — one JSON record per paper
+├── .state/state.json             # seen-paper index, rec history, bio/method toggle
+├── _daily/log/                   # run logs
+└── _daily/Reviews/               # reviews (or your Obsidian folder, if configured)
+```
+
+## Tooling reference
+| Command | Does |
+|---|---|
+| `scripts/setup.py` | one-time install: config, library, review folder, scheduler, optional seed |
+| `scripts/daily_run.sh` | one full daily cycle (fetch → enrich → digest → select → commit) |
+| `src/build_corpus.py --target-total N` | (re)build/top-up the corpus; idempotent |
+| `src/fetch_candidates.py --out pool.json` | fetch a fresh candidate pool (debug) |
+| `src/read_reviews.py` | print the current feedback digest |
+| `src/enrich_notes.py [--dry-run]` | make free-form review notes database-ready |
+
+All paths come from `config.json` (or `$SLA_CONFIG`). Re-running `setup.py` is safe.
+
+## Notes & limits
+- Stores abstracts + metadata only, by design. Fetch PDFs yourself for papers you read.
+- arXiv asks for ~3s between requests; a full fetch of many subjects takes a few minutes.
+- The daily Claude step runs with `--permission-mode bypassPermissions` so it's
+  unattended; it is scoped (`--add-dir`) to the library and (if set) the vault folder.
+- On macOS the machine must be awake at the scheduled time (else it runs at next wake).
+
+## License
+MIT — see [LICENSE](LICENSE).

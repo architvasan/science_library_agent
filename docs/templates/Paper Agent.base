@@ -1,0 +1,44 @@
+# Example Obsidian Bases view for the review notes.
+# setup.py generates a copy of this in your vault with the correct folder path.
+# If you place it by hand, change the file.inFolder(...) argument to YOUR
+# Reviews folder path relative to the vault root (e.g. "Paper Agent/Reviews").
+filters:
+  and:
+    - file.inFolder("Paper Agent/Reviews")
+properties:
+  note.status:
+    displayName: Status
+  note.verdict:
+    displayName: Verdict
+  note.subject:
+    displayName: Subject
+  note.class:
+    displayName: Class
+  note.date_recommended:
+    displayName: Recommended
+  note.year:
+    displayName: Year
+views:
+  - type: table
+    name: All paper notes
+    order:
+      - file.name
+      - status
+      - verdict
+      - subject
+      - class
+      - year
+      - date_recommended
+    sort:
+      - property: date_recommended
+        direction: DESC
+  - type: table
+    name: To read
+    filters:
+      and:
+        - note.status == "to-read"
+    order:
+      - file.name
+      - subject
+      - class
+      - date_recommended

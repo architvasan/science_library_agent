@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to config.json (setup.py does this for you) and edit. Paths may use ~ and $ENV. config.json is gitignored so your personal paths stay private.",
+
+  "library_dir": "~/science_library",
+  "subjects_path": "~/Desktop/Code/science_library_agent/subjects.json",
+
+  "vault_agent_dir": "",
+  "_vault_note": "Optional. Set to an Obsidian folder (e.g. '~/Documents/MyVault/Paper Agent') to write/read review notes in Obsidian. Leave empty to keep reviews under <library_dir>/_daily/.",
+  "vault_reviews_relpath": "",
+  "_relpath_note": "Only if using Obsidian: the Reviews folder path RELATIVE TO THE VAULT ROOT, used in the Bases filter (e.g. 'Paper Agent/Reviews').",
+
+  "python_bin": "",
+  "_python_note": "Optional absolute path to the python3 the scheduled job should use. Empty = the interpreter that ran setup.py.",
+  "claude_bin": "",
+  "_claude_note": "Optional absolute path to the Claude Code CLI. Empty = auto-discover on PATH / common locations.",
+
+  "n_daily": 10,
+  "per_subject": 8,
+  "per_source": 40
+}
