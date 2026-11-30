@@ -270,6 +270,76 @@ def existing_keys(subject):
     return keys
 
 
+_STOP_NAME_TOKENS = {"the", "and", "for", "lab", "group", "jr", "sr", "van", "von",
+                     "der", "den", "del", "dos", "de", "la", "le"}
+
+
+def author_signature(name):
+    """A surname + first-initial identity key for an author, robust to source format.
+
+    Handles both "James KN" (PubMed: surname first + glued initials) and
+    "Kristen N. James" (arXiv: given names first), and keeps common surnames from
+    colliding: "Zhang Y" and "Zhang Q" get different keys, while "Zhang Y" (PubMed)
+    and "Yong Zhang" (arXiv) collapse to the same key. Returns "surname:initial"
+    (lowercase), or "" if no usable name word is present.
+    """
+    raw = re.findall(r"[A-Za-z]+", name or "")
+    words = [w for w in raw if len(w) >= 3 and w.lower() not in _STOP_NAME_TOKENS]
+    initials = [w for w in raw if len(w) <= 2 and w.lower() not in _STOP_NAME_TOKENS]
+    if not words:
+        return ""
+    if len(words) == 1:
+        surname = words[0].lower()
+        initial = initials[0][0].lower() if initials else ""
+    else:
+        surname = words[-1].lower()  # given names first, surname last (arXiv style)
+        initial = words[0][0].lower()
+    return f"{surname}:{initial}"
+
+
+def author_signatures(authors):
+    """Set of identity keys for a list of author strings (empty keys dropped)."""
+    return {s for s in (author_signature(a) for a in (authors or [])) if s}
+
+
+def corpus_author_counts():
+    """Map every author identity key in the whole corpus -> how many papers it's in.
+
+    Lets the daily agent see which authors/groups already dominate the library so
+    it can keep recommendations from collapsing onto the same people early on.
+    """
+    counts = {}
+    for subject in load_subjects().keys():
+        p = metadata_path(subject)
+        if not os.path.exists(p):
+            continue
+        with open(p) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:  # noqa
+                    continue
+                for s in author_signatures(rec.get("authors", [])):
+                    counts[s] = counts.get(s, 0) + 1
+    return counts
+
+
+def author_overlap(authors, corpus_counts):
+    """How much a candidate's author list is already represented in the corpus.
+
+    Returns (n_authors_in_corpus, n_authors_total, max_paper_count) where
+    max_paper_count is the highest corpus frequency among this paper's authors.
+    """
+    sigs = [s for s in (author_signature(a) for a in (authors or [])) if s]
+    total = len(sigs)
+    in_corpus = sum(1 for s in sigs if corpus_counts.get(s, 0) > 0)
+    max_count = max((corpus_counts.get(s, 0) for s in sigs), default=0)
+    return in_corpus, total, max_count
+
+
 def to_record(rec, reason="", scores=None, important=False):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     return {

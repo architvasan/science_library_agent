@@ -63,6 +63,7 @@ def main():
         state.setdefault("rec_history", []).append({
             "date": today, "class": rec.get("class"), "title": rec.get("title"),
             "url": rec.get("url"), "doi": rec.get("doi"), "subject": rec.get("subject"),
+            "authors": rec.get("authors", []),
         })
         sc = rec.get("scores", {})
         sc_str = ", ".join(f"{k}:{v}" for k, v in sc.items()) if sc else "n/a"

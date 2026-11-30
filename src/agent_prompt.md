@@ -21,7 +21,35 @@ and act. The runner injects these variables at the top of your prompt:
   (avoid recommending anything already there).
 - **Candidate pool**: the JSON file at `POOL` — fresh, de-duplicated against the
   whole corpus. Per-subject candidates, each with
-  title/abstract/authors/year/source/url/doi/relevance_pre and the subject's `class`.
+  title/abstract/authors/year/source/url/doi/relevance_pre and the subject's `class`,
+  plus a **diversity signal** per candidate:
+    - `authors_in_corpus` / `authors_total` — how many of this paper's authors
+      already appear in the library;
+    - `top_author_corpus_papers` — how many corpus papers its most-represented
+      author already has (high = "more of the same group");
+    - `authors_already_recommended` — how many of its authors have already been a
+      recommendation.
+  The pool's top-level `corpus_profile` lists the authors that already dominate the
+  corpus (`top_authors`, keyed `surname:initial`) and everyone recommended so far
+  (`already_recommended_authors`). Note: very common surnames (Zhang, Wang, Chen,
+  Kim, Liu…) collide across unrelated researchers even with the initial, so check
+  the actual author names before trusting a high count as true redundancy.
+
+## Diversity (important early on)
+The corpus is seeded by keyword relevance, so a few prolific groups end up
+over-represented. Relevance alone keeps surfacing those same authors — guard
+against it:
+  - Treat `authors_in_corpus` / `top_author_corpus_papers` / `authors_already_recommended`
+    as a **redundancy penalty**. Between two comparable candidates, prefer the one
+    that brings in a group or angle **not** already dominating the library.
+  - **The daily recommendation especially must not just echo the corpus.** Don't
+    recommend a paper whose authors already appear heavily in `corpus_profile.top_authors`
+    or in `already_recommended_authors` unless a review explicitly asks to go deeper
+    on that exact thread. When in doubt, pick the fresher group.
+  - This is a soft signal, not a veto: a genuinely landmark paper or a direct answer
+    to a review request wins even if the authors are familiar. But absent such a
+    reason, actively spread picks across different groups, labs, and sub-topics —
+    especially in the first couple of weeks.
 
 ## A. Choose the `N_DAILY` corpus additions
 Score every candidate 1–5 on each criterion, informed by the reviews:
@@ -32,6 +60,8 @@ Score every candidate 1–5 on each criterion, informed by the reviews:
   5. **novelty** (genuinely new idea vs. incremental)
 Rank by the combined score, then pick `N_DAILY` with these rules:
   - Cover a spread of subjects (don't take them all from one area).
+  - **Spread across groups too** — apply the Diversity section's redundancy
+    penalty; don't let them all come from authors already heavy in the corpus.
   - Honor review signals: up-weight topics the user liked, down-weight ones they
     found weak/boring. If a review asked for more of something, lean in.
   - Prefer recent + high-novelty where quality is comparable.
@@ -45,6 +75,9 @@ Rank by the combined score, then pick `N_DAILY` with these rules:
   candidate pool OR be a genuinely important/landmark paper you know of or find via
   WebSearch — it does **not** need to be in the pool, and should be the best
   possible read, not merely available. Tune the choice to recent reviews.
+- **Apply the Diversity rule here most strictly** (see above): don't recommend more
+  of a group that already dominates the corpus or that you've recently recommended,
+  unless a review asks for exactly that.
 - If a recent review says they couldn't get a paper and wants a replacement, make
   satisfying that request the priority and set `"replaces"` to that paper's title.
 - Write a specific 2–4 sentence **pitch**: why THIS paper, THIS day, for THIS user.

@@ -28,7 +28,26 @@ def main():
     state = P.load_state()
     seen_global = state.get("seen", {})
 
-    out = {"generated_at": datetime.now(timezone.utc).isoformat(), "subjects": {}}
+    # Diversity signal: who already dominates the corpus, so the agent can avoid
+    # recommending more of the same authors/groups (esp. early on).
+    author_counts = P.corpus_author_counts()
+    rec_authors = set()
+    for rec in state.get("rec_history", []):
+        if isinstance(rec, dict):
+            rec_authors |= P.author_signatures(rec.get("authors", []))
+    top_authors = sorted(author_counts.items(), key=lambda kv: -kv[1])[:20]
+
+    out = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "corpus_profile": {
+            "note": "author keys are surname:first-initial; common surnames may "
+                    "still collide across unrelated people -- check the real names.",
+            "total_distinct_authors": len(author_counts),
+            "top_authors": [{"author": n, "papers": c} for n, c in top_authors],
+            "already_recommended_authors": sorted(rec_authors),
+        },
+        "subjects": {},
+    }
     names = [args.subject] if args.subject else list(subjects.keys())
     for name in names:
         cfg = subjects[name]
@@ -40,12 +59,20 @@ def main():
             k = P.norm_key(r)
             if k in seen_global or k in seen_subject:
                 continue
+            authors = r.get("authors", [])
+            in_corpus, n_auth, max_count = P.author_overlap(authors, author_counts)
+            recd = len(P.author_signatures(authors) & rec_authors)
             fresh.append({
                 "id": r["id"], "title": r["title"], "abstract": r["abstract"],
-                "authors": r.get("authors", []), "year": r.get("year"),
+                "authors": authors, "year": r.get("year"),
                 "date": r.get("date"), "source": r.get("source"), "url": r.get("url"),
                 "doi": r.get("doi"), "categories": r.get("categories", []),
                 "relevance_pre": r.get("_relevance"),
+                # diversity signal (higher = more redundant with what you already have)
+                "authors_in_corpus": in_corpus,
+                "authors_total": n_auth,
+                "top_author_corpus_papers": max_count,
+                "authors_already_recommended": recd,
             })
             if len(fresh) >= args.per_subject:
                 break
