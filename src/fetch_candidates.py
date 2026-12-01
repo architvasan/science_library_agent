@@ -22,6 +22,10 @@ def main():
     ap.add_argument("--per-source", type=int, default=40,
                     help="raw results pulled per source before filtering")
     ap.add_argument("--subject", default=None, help="limit to one subject (debug)")
+    ap.add_argument("--frontier", dest="frontier", action="store_true", default=True,
+                    help="also pull frontier journal RSS headlines (default on)")
+    ap.add_argument("--no-frontier", dest="frontier", action="store_false")
+    ap.add_argument("--frontier-per-feed", type=int, default=10)
     args = ap.parse_args()
 
     subjects = P.load_subjects()
@@ -78,6 +82,17 @@ def main():
                 break
         out["subjects"][name] = {"class": cfg.get("class", "method"), "candidates": fresh}
         print(f"        {len(fresh)} fresh candidates", file=sys.stderr)
+
+    # Frontier journal feeds (cross-field; prime material for the daily rec).
+    if args.frontier and not args.subject:
+        print("[fetch] frontier journal feeds ...", file=sys.stderr)
+        fr = P.fetch_frontier(per_feed=args.frontier_per_feed)
+        out["frontier"] = [{
+            "title": r["title"], "abstract": r["abstract"], "authors": r["authors"],
+            "year": r.get("year"), "date": r.get("date"), "source": r.get("source"),
+            "feed": r.get("feed"), "url": r.get("url"), "doi": r.get("doi"),
+        } for r in fr if P.norm_key(r) not in seen_global]
+        print(f"        {len(out['frontier'])} fresh frontier items", file=sys.stderr)
 
     with open(args.out, "w") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)

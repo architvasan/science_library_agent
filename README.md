@@ -148,6 +148,13 @@ science_library_agent/            # this repo (the tool)
 All paths come from `config.json` (or `$SLA_CONFIG`). Re-running `setup.py` is safe.
 
 ## Notes & limits
+- **Sources.** The keyword corpus comes from arXiv + Europe PMC. The daily
+  *recommendation* also draws on **frontier-journal RSS feeds** (Cell/Nature/Science
+  and families + bioRxiv — public, auth-free), so picks span frontier, novel,
+  exciting, controversial and cross-field work, all steered by your reviews. Override
+  the feed list with a `frontier_feeds` array in `config.json`. The "what's being
+  discussed" signal is gathered via open-web search at recommendation time — the
+  agent does **not** scrape LinkedIn (it blocks automation and forbids it in its ToS).
 - Stores abstracts + metadata only, by design. Fetch PDFs yourself for papers you read.
 - arXiv asks for ~3s between requests; a full fetch of many subjects takes a few minutes.
 - The daily Claude step runs with `--permission-mode bypassPermissions` so it's

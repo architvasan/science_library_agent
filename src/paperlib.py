@@ -120,6 +120,101 @@ def norm_key(rec):
     return "title:" + re.sub(r"[^a-z0-9]", "", (rec.get("title") or "").lower())[:80]
 
 
+# ----------------------------------------------------------------------------- frontier journal RSS
+# Public, auth-free RSS/Atom feeds (verified reachable). Cross-field by design:
+# these feed the daily RECOMMENDATION (frontier/novel/controversial mix), not the
+# per-subject keyword corpus. Override via config.json "frontier_feeds".
+_DEFAULT_FRONTIER_FEEDS = [
+    {"name": "Nature", "url": "https://www.nature.com/nature.rss"},
+    {"name": "Science", "url": "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science"},
+    {"name": "Cell", "url": "https://www.cell.com/action/showFeed?type=etoc&feed=rss&jc=cell"},
+    {"name": "Nature Methods", "url": "https://www.nature.com/nmeth.rss"},
+    {"name": "Nature Biotechnology", "url": "https://www.nature.com/nbt.rss"},
+    {"name": "Nature Structural & Molecular Biology", "url": "https://www.nature.com/nsmb.rss"},
+    {"name": "Cell Systems", "url": "https://www.cell.com/action/showFeed?type=etoc&feed=rss&jc=cell-systems"},
+    {"name": "Science News", "url": "https://www.science.org/rss/news_current.xml"},
+    {"name": "bioRxiv", "url": "https://connect.biorxiv.org/biorxiv_xml.php?subject=all"},
+]
+
+
+def frontier_feeds():
+    return _config().get("frontier_feeds", _DEFAULT_FRONTIER_FEEDS)
+
+
+_ITEM_RE = re.compile(r"<item\b.*?</item>", re.S)
+
+
+def _rss_tag(block, tag):
+    m = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", block, re.S)
+    if not m:
+        return ""
+    v = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m.group(1), flags=re.S)
+    return _clean(v)
+
+
+def _rss_tags(block, tag):
+    out = []
+    for m in re.finditer(rf"<{tag}\b[^>]*>(.*?)</{tag}>", block, re.S):
+        v = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m.group(1), flags=re.S)
+        v = _clean(v)
+        if v:
+            out.append(v)
+    return out
+
+
+def fetch_rss(url, name="", max_items=12):
+    """Parse an RSS 1.0/2.0 feed into paper records. Returns [] on any failure."""
+    try:
+        raw = _get(url, timeout=30).decode("utf-8", "replace")
+    except Exception:  # noqa
+        return []
+    recs = []
+    for block in _ITEM_RE.findall(raw)[:max_items]:
+        title = _rss_tag(block, "title")
+        if not title:
+            continue
+        link = _rss_tag(block, "link")
+        if not link:
+            m = re.search(r'rdf:about="([^"]+)"', block)
+            link = m.group(1) if m else ""
+        doi = _rss_tag(block, "prism:doi")
+        if not doi:
+            md = re.search(r"10\.\d{4,9}/\S+", _rss_tag(block, "dc:identifier"))
+            doi = md.group(0) if md else ""
+        authors = _rss_tags(block, "dc:creator")
+        if len(authors) == 1 and "," in authors[0]:   # Cell: one comma-joined field
+            authors = [a.strip() for a in authors[0].split(",") if a.strip()]
+        abstract = _rss_tag(block, "description") or _rss_tag(block, "content:encoded")
+        if abstract.lower().startswith(("nature, published", "science, published")):
+            abstract = ""     # Nature/Science boilerplate, not a real abstract
+        date = _rss_tag(block, "dc:date") or _rss_tag(block, "prism:publicationDate")
+        pub = _rss_tag(block, "prism:publicationName") or name
+        recs.append({
+            "id": ("doi:" + doi) if doi else link,
+            "title": title, "abstract": abstract, "authors": authors,
+            "year": int(date[:4]) if date[:4].isdigit() else None,
+            "date": date, "source": pub or name, "feed": name,
+            "url": link or (("https://doi.org/" + doi) if doi else ""),
+            "doi": doi or None, "categories": [],
+        })
+    return recs
+
+
+def fetch_frontier(feeds=None, per_feed=10):
+    """Aggregate recent headlines across the frontier feeds, de-duplicated."""
+    feeds = feeds or frontier_feeds()
+    seen, out = set(), []
+    for f in feeds:
+        for r in fetch_rss(f["url"], name=f.get("name", ""), max_items=per_feed):
+            k = norm_key(r)
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(r)
+        time.sleep(1.0)
+    return out
+
+
 # ----------------------------------------------------------------------------- arXiv
 def fetch_arxiv(cats, terms, max_results=40, sleep=3.0):
     cat_q = " OR ".join(f"cat:{c}" for c in cats)

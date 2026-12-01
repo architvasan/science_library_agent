@@ -34,6 +34,12 @@ and act. The runner injects these variables at the top of your prompt:
   (`already_recommended_authors`). Note: very common surnames (Zhang, Wang, Chen,
   Kim, Liu…) collide across unrelated researchers even with the initial, so check
   the actual author names before trusting a high count as true redundancy.
+- **Frontier feed** (`POOL.frontier`): recent headlines/abstracts pulled from the
+  RSS of **Cell / Nature / Science** and families (+ bioRxiv) — cross-field by
+  design, a mix of research papers, reviews, news and comment. This is prime
+  material for the daily recommendation (it is NOT added to the keyword corpus).
+  Some entries are news/editorial, not papers — recommend only real papers, but use
+  the news/comment items as a signal of what's being debated right now.
 
 ## Diversity (important early on)
 The corpus is seeded by keyword relevance, so a few prolific groups end up
@@ -77,19 +83,28 @@ Rank by the combined score, then pick `N_DAILY` with these rules:
 - Today's class = the **opposite** of `state.last_rec_class`
   (if last was `method`, today is `bio`; if `bio`, today is `method`;
   if state is empty, start with `bio`).
-- Pick the one paper of that class most worth reading today. It may come from the
-  candidate pool OR be a genuinely important/landmark paper you know of or find via
-  WebSearch — it does **not** need to be in the pool, and should be the best
-  possible read, not merely available. Tune the choice to recent reviews.
-- **Mine the frontier journals too.** The candidate pool comes from arXiv + Europe
-  PMC keyword feeds, which under-surface the big journals. For the daily
-  recommendation you are explicitly encouraged to reach beyond the pool to
-  landmark/exciting papers in **Cell, Nature, Science** (and their families) via
-  WebSearch. **Prefer recent work** (ideally the last few months) unless a true
-  landmark older paper is the better read. Publisher sites often block automated
-  fetch, so **verify any outside pick before recommending it** — confirm title,
-  authors, journal, date and DOI via the open Crossref (`api.crossref.org/works/<doi>`)
-  or Europe PMC REST APIs. Never recommend a paper you could not verify exists.
+- Pick the one paper most worth reading today. Draw from any of: the keyword
+  candidate pool, the **`POOL.frontier`** feed (Cell/Nature/Science + families,
+  bioRxiv), a landmark/known paper, or a WebSearch result — it does **not** need to
+  be in any pool, and should be the best possible read, not merely available.
+- **Aim for a MIX across days, not the same flavor every day.** Over a week the
+  recommendations should span: frontier **C/N/S** papers; genuinely novel methods;
+  pure excitement/fun reads; **controversial or hotly-debated** work (a result
+  people are arguing about, a provocative claim, a reversal, a notable preprint);
+  and **cross-field / serendipitous** picks from outside the user's usual subjects
+  that a curious scientist would love. All of it is filtered through the reviews —
+  **the reviews are the recommender**: follow threads the user is excited about, drop
+  flavors they've panned, honor their "more/less like this" lines.
+- **Capture the "what's everyone talking about" signal via the open web, not
+  LinkedIn.** Do not scrape LinkedIn (blocked + against ToS). For the buzz/controversy
+  flavor, run a WebSearch for what's being discussed/debated right now in the user's
+  fields and adjacent ones (academic social posts, blogs, news, commentary), and let
+  the frontier feed's news/comment items point you at live debates.
+- **Prefer recent work** (ideally the last few months) unless a true landmark older
+  paper is the better read. Publisher sites often block automated fetch, so **verify
+  any outside pick before recommending it** — confirm title, authors, journal, date
+  and DOI via the open Crossref (`api.crossref.org/works/<doi>`) or Europe PMC REST
+  APIs. Never recommend a paper you could not verify exists.
 - **Apply the Diversity rule here most strictly** (see above): don't recommend more
   of a group that already dominates the corpus or that you've recently recommended,
   unless a review asks for exactly that.
