@@ -75,6 +75,15 @@ Rank by the combined score, then pick `N_DAILY` with these rules:
   candidate pool OR be a genuinely important/landmark paper you know of or find via
   WebSearch — it does **not** need to be in the pool, and should be the best
   possible read, not merely available. Tune the choice to recent reviews.
+- **Mine the frontier journals too.** The candidate pool comes from arXiv + Europe
+  PMC keyword feeds, which under-surface the big journals. For the daily
+  recommendation you are explicitly encouraged to reach beyond the pool to
+  landmark/exciting papers in **Cell, Nature, Science** (and their families) via
+  WebSearch. **Prefer recent work** (ideally the last few months) unless a true
+  landmark older paper is the better read. Publisher sites often block automated
+  fetch, so **verify any outside pick before recommending it** — confirm title,
+  authors, journal, date and DOI via the open Crossref (`api.crossref.org/works/<doi>`)
+  or Europe PMC REST APIs. Never recommend a paper you could not verify exists.
 - **Apply the Diversity rule here most strictly** (see above): don't recommend more
   of a group that already dominates the corpus or that you've recently recommended,
   unless a review asks for exactly that.
