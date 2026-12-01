@@ -68,6 +68,12 @@ Rank by the combined score, then pick `N_DAILY` with these rules:
   - Paywalled/closed-access is fine (only the abstract is stored).
 
 ## B. Choose today's single recommendation
+- **Check `state.queued_recs` FIRST.** It is a list of papers pinned for a future
+  day. If any entry is **due** (its `date` is ≤ today, or it has no `date`), you
+  MUST use that entry's `rec` as today's recommendation — copy all of its fields
+  verbatim into the `recommendation` block — and skip the selection below.
+  `add_papers.py` clears a queued rec once it's been delivered. (Still choose the
+  corpus additions in step A normally.) If nothing is due, proceed:
 - Today's class = the **opposite** of `state.last_rec_class`
   (if last was `method`, today is `bio`; if `bio`, today is `method`;
   if state is empty, start with `bio`).

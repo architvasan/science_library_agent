@@ -82,6 +82,11 @@ def main():
             + "---\n\n"
         )
 
+    # --- consume a queued recommendation if this run delivered it -------------
+    if rec and state.get("queued_recs"):
+        state["queued_recs"] = [e for e in state["queued_recs"]
+                                if (e.get("rec") or {}).get("url") != rec.get("url")]
+
     # --- update state ---------------------------------------------------------
     state["last_daily_run"] = datetime.now(timezone.utc).isoformat()
     state["daily_runs"] = state.get("daily_runs", 0) + 1
