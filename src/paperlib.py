@@ -46,6 +46,7 @@ ROOT = LIBRARY_DIR  # back-compat name used throughout this module
 SUBJECTS_PATH = _expand(_CFG.get("subjects_path") or os.path.join(REPO_ROOT, "subjects.json"))
 STATE_DIR = os.path.join(LIBRARY_DIR, ".state")
 STATE_PATH = os.path.join(STATE_DIR, "state.json")
+FRONTIER_CACHE = os.path.join(STATE_DIR, "latest_frontier.json")
 DAILY_DIR = os.path.join(LIBRARY_DIR, "_daily")
 PYTHON_BIN = _CFG.get("python_bin") or sys.executable or "python3"
 
@@ -215,11 +216,52 @@ def fetch_frontier(feeds=None, per_feed=10):
     return out
 
 
+def frontier_cached(ttl_hours=6, per_feed=10, force=False):
+    """Frontier headlines with an on-disk cache (latest_frontier.json under the
+    library's .state/). Returns (items, fetched_iso). Re-pulls the live feeds only
+    when the cache is missing, older than ttl_hours, or force=True -- so a dashboard
+    page load is instant and we don't hammer the journal RSS endpoints. A failed
+    live pull falls back to whatever is cached (even if stale)."""
+    now = datetime.now(timezone.utc)
+    cached = None
+    if os.path.exists(FRONTIER_CACHE):
+        try:
+            with open(FRONTIER_CACHE) as f:
+                cached = json.load(f)
+        except Exception:  # noqa
+            cached = None
+    if cached and not force:
+        try:
+            if (now - datetime.fromisoformat(cached["fetched_at"])).total_seconds() < ttl_hours * 3600:
+                return cached.get("items", []), cached.get("fetched_at")
+        except Exception:  # noqa
+            pass
+    try:
+        items = fetch_frontier(per_feed=per_feed)
+    except Exception:  # noqa
+        items = []
+    if not items and cached:                       # live pull failed -> serve stale
+        return cached.get("items", []), cached.get("fetched_at")
+    payload = {"fetched_at": now.isoformat(), "items": items}
+    try:
+        os.makedirs(os.path.dirname(FRONTIER_CACHE), exist_ok=True)
+        tmp = FRONTIER_CACHE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, FRONTIER_CACHE)
+    except Exception:  # noqa
+        pass
+    return items, payload["fetched_at"]
+
+
 # ----------------------------------------------------------------------------- arXiv
-def fetch_arxiv(cats, terms, max_results=40, sleep=3.0):
+def fetch_arxiv(cats, terms, max_results=40, sleep=3.0, match="or"):
+    # match="and" requires every term (precise, for keyword SEARCH); "or" is the
+    # daily default (broad recall across a subject's many terms).
+    joiner = " AND " if match == "and" else " OR "
     cat_q = " OR ".join(f"cat:{c}" for c in cats)
-    term_q = " OR ".join(f'abs:"{t}"' for t in terms)
-    search = f"({cat_q}) AND ({term_q})"
+    term_q = joiner.join(f'abs:"{t}"' for t in terms)
+    search = f"({cat_q}) AND ({term_q})" if cat_q else f"({term_q})"
     params = urllib.parse.urlencode({
         "search_query": search, "start": 0, "max_results": max_results,
         "sortBy": "submittedDate", "sortOrder": "descending"})
@@ -251,8 +293,9 @@ def fetch_arxiv(cats, terms, max_results=40, sleep=3.0):
 
 
 # ----------------------------------------------------------------------------- Europe PMC
-def fetch_europepmc(terms, max_results=40, year_floor=None, sleep=1.0):
-    term_q = " OR ".join(f'"{t}"' for t in terms)
+def fetch_europepmc(terms, max_results=40, year_floor=None, sleep=1.0, match="or"):
+    joiner = " AND " if match == "and" else " OR "
+    term_q = joiner.join(f'"{t}"' for t in terms)
     query = f"({term_q})"
     if year_floor:
         yrs = " OR ".join(f"PUB_YEAR:{y}" for y in range(year_floor, datetime.now().year + 2))
@@ -451,12 +494,28 @@ def to_record(rec, reason="", scores=None, important=False):
         "subject": rec.get("subject"),
         "class": rec.get("class"),
         "reason": reason or "corpus fetch",
+        "hook": (rec.get("hook") or "").strip(),   # one-line "why interesting" tagline
         "scores": scores or {},
         "relevance_pre": rec.get("_relevance"),
         "important": important,
         "full_text_path": None,
         "added_at": now,
     }
+
+
+def hook_for(rec):
+    """The one-line 'why interesting' tagline for a dashboard card. Prefers the
+    agent-written `hook`; falls back to the first sentence of the abstract so every
+    card still says something even before the hooks are backfilled."""
+    h = (rec.get("hook") or "").strip()
+    if h:
+        return h
+    abs = (rec.get("abstract") or rec.get("summary") or "").strip()
+    if not abs:
+        return ""
+    m = re.match(r"(.+?[.!?])(\s|$)", abs)
+    s = (m.group(1) if m else abs).strip()
+    return (s[:197] + "…") if len(s) > 200 else s
 
 
 # ----------------------------------------------------------------------------- subject guessing
