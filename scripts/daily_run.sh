@@ -79,5 +79,10 @@ echo "[daily_run] invoking $CLAUDE_BIN ..." >> "$LOG"
   "${ADD_DIRS[@]}" >> "$LOG" 2>&1
 RC=$?
 echo "[daily_run] claude exit=$RC" >> "$LOG"
+
+# refresh the dashboard's frontier cache so serve_dashboard.py loads instantly
+# (the dashboard reads corpus/state/reviews live; only the frontier feed is cached)
+"$PY" -c "import sys; sys.path.insert(0,'$REPO/src'); import paperlib as P; P.frontier_cached(force=True)" >> "$LOG" 2>&1 || true
+
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') daily run end (rc=$RC) =====" >> "$LOG"
 exit $RC

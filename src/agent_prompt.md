@@ -121,12 +121,14 @@ Write your decisions to the path `DECISIONS` in exactly this schema:
      "authors":["..."],"year":2026,"source":"arxiv","url":"...","doi":null,
      "categories":["..."],"class":"method",
      "reason":"<one line: the standout criterion(s) that earned it>",
+     "hook":"<one short phrase (<=120 chars): why this is an interesting read>",
      "scores":{"relevance":4,"clarity":4,"validity":4,"excitement":5,"novelty":4},
      "important":true}
   ],
   "recommendation": {
     "title":"...","authors":["..."],"year":2026,"url":"...","doi":null,
     "subject":"...","class":"bio","source":"...","abstract":"...",
+    "hook":"<one short phrase (<=120 chars): why this is an interesting read>",
     "pitch":"<2-4 sentences tuned to recent reviews>",
     "scores":{"relevance":5,"clarity":4,"validity":5,"excitement":5,"novelty":4},
     "replaces": null
@@ -135,7 +137,9 @@ Write your decisions to the path `DECISIONS` in exactly this schema:
 ```
 For each pick, copy the candidate's fields verbatim from the pool (id, title,
 abstract, authors, year, source, url, doi, categories). `class` = the subject's
-class from the pool. `subject` MUST be one of the subject names in the pool.
+class from the pool. `subject` MUST be one of the subject names in the pool. The
+**`hook`** is a fresh one-line "why this is an interesting read" tagline (NOT a copy
+of the abstract) — the dashboard shows it on every card, so make it specific.
 
 Then run the command given as `ADD_CMD` (it already points at the decisions file).
 It appends the papers to the right `metadata.jsonl` files, records the
