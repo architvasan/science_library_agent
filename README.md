@@ -117,12 +117,42 @@ next recommendation a replacement.
 
 Using Obsidian? See [docs/obsidian.md](docs/obsidian.md).
 
+## Dashboard (Netflix-style browse surface)
+A local web app to browse your library and pick what to read next:
+
+```bash
+python3 src/serve_dashboard.py          # -> http://127.0.0.1:8787
+```
+
+Pure stdlib (`http.server`), **localhost-only**, run on demand (Ctrl-C to stop). It
+reads your corpus / state / reviews **live on each request**, so it always reflects
+the latest daily run and any review you just wrote — no rebuild step.
+
+- **Hero** = today's Recommendation with its pitch + scores.
+- **Shelves**: "Picked for you" (past recommendations), "On your reading list"
+  (recommendations you haven't marked read), "Fresh from frontier journals" (live
+  Cell/Nature/Science feed, 6h cache), and **one shelf per subject** (the library),
+  all with procedural, subject-colored covers.
+- **Every card shows a Hook** — a one-line "why interesting" tagline (falls back to
+  the abstract's first sentence until backfilled; see `backfill_hooks.py`).
+- **Search box**: filters your library instantly as you type; press Enter to **pull
+  new papers live** from arXiv + Europe PMC (same finders as the daily job, run in
+  precise `AND` mode) into a results shelf.
+- **"✨ Recommend another"**: asks the real agent for a fresh pick on demand (optional
+  free-text steer like "something controversial in biophysics"); it's logged like a
+  daily recommendation and becomes the hero. Each click invokes the Claude CLI.
+
+Design decisions are in [docs/adr/0001-local-web-app-over-static.md](docs/adr/0001-local-web-app-over-static.md);
+vocabulary in [GLOSSARY.md](GLOSSARY.md).
+
 ## Layout
 ```
 science_library_agent/            # this repo (the tool)
 ├── src/            paperlib.py, fetch_candidates.py, build_corpus.py,
 │                   enrich_notes.py, read_reviews.py, add_papers.py,
-│                   config_env.py, agent_prompt.md
+│                   config_env.py, agent_prompt.md,
+│                   serve_dashboard.py, recommend_now.py, backfill_hooks.py
+├── GLOSSARY.md, docs/adr/   (vocabulary + decisions)
 ├── scripts/        setup.py, daily_run.sh  (+ generated/ scheduler files)
 ├── docs/           obsidian.md, templates/
 ├── examples/       subjects/  (worked configs)
@@ -144,6 +174,9 @@ science_library_agent/            # this repo (the tool)
 | `src/fetch_candidates.py --out pool.json` | fetch a fresh candidate pool (debug) |
 | `src/read_reviews.py` | print the current feedback digest |
 | `src/enrich_notes.py [--dry-run]` | make free-form review notes database-ready |
+| `src/serve_dashboard.py [--port N] [--no-open]` | the local Netflix-style dashboard (localhost web app) |
+| `src/recommend_now.py [--steer "..."]` | one on-demand recommendation (same agent, recommendation-only) |
+| `src/backfill_hooks.py [--dry-run]` | fill the per-paper `hook` tagline over an existing corpus |
 
 All paths come from `config.json` (or `$SLA_CONFIG`). Re-running `setup.py` is safe.
 
