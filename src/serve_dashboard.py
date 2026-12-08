@@ -157,6 +157,7 @@ def build_payload():
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "dives": dives,
         "focus_dive": focus,
+        "settings": state.get("settings", {}),
         "hero": hero,
         "picked": picked,
         "reading_list": reading_list,
@@ -527,6 +528,64 @@ def recommend_similar(paper):
     return {"ok": ok, "recommendation": res}
 
 
+# ------------------------------------------------------- settings (persisted in state)
+_ALLOWED_SETTINGS = {"paper_browser"}
+
+
+def set_setting(key, value):
+    if key not in _ALLOWED_SETTINGS:
+        return {"ok": False, "error": "unknown setting"}
+    st = P.load_state()
+    st.setdefault("settings", {})[key] = str(value)[:120]
+    P.save_state(st)
+    return {"ok": True, "settings": st["settings"]}
+
+
+# ------------------------------------------------------- large-scale harvest (fetch + file)
+# A free (no-Claude) on-demand version of the daily fetch: pull fresh candidates across EVERY
+# subject and append the NEW ones to each subject's corpus (deduped via the seen index). Runs
+# on a background thread so the window stays responsive; the page polls /api/harvest_status.
+_HARVEST = {"running": False, "done": False, "n": 0, "i": 0, "current": "",
+            "added": 0, "per": {}, "error": None, "finished_at": None}
+
+
+def _harvest_worker(per_source=25):
+    try:
+        subs = P.load_subjects()
+        names = list(subs.keys())
+        _HARVEST.update(running=True, done=False, n=len(names), i=0, current="",
+                        added=0, per={}, error=None, finished_at=None)
+        st = P.load_state()
+        for idx, name in enumerate(names, 1):
+            _HARVEST.update(i=idx, current=name)
+            try:
+                pool = P.fetch_subject(name, subs[name], per_source=per_source)
+            except Exception:  # noqa — one dead source never kills the sweep
+                _HARVEST["per"][name] = 0
+                continue
+            recs = [{"id": r.get("id"), "doi": r.get("doi"),
+                     "title": (r.get("title") or "").strip(),
+                     "authors": r.get("authors") or [], "year": r.get("year"),
+                     "source": r.get("source") or "harvest", "url": r.get("url") or "",
+                     "abstract": r.get("abstract") or "", "hook": r.get("hook") or "",
+                     "added_at": datetime.now().strftime("%Y-%m-%d")} for r in pool]
+            n = P.append_records(name, recs, st)      # only NEW (deduped) are written
+            _HARVEST["per"][name] = n
+            _HARVEST["added"] += n
+            P.save_state(st)                           # persist the seen index as we go
+        _HARVEST.update(running=False, done=True, current="",
+                        finished_at=datetime.now().strftime("%H:%M"))
+    except Exception as e:  # noqa
+        _HARVEST.update(running=False, done=True, error=repr(e))
+
+
+def harvest_start():
+    if _HARVEST.get("running"):
+        return {"ok": False, "error": "already running", "status": _HARVEST}
+    threading.Thread(target=_harvest_worker, daemon=True).start()
+    return {"ok": True, "started": True}
+
+
 # ------------------------------------------------------------------ http handler
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet; we print our own startup line
@@ -568,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, title_lookup(q))
             elif u.path == "/api/subjects":
                 self._send(200, {"subjects": sorted(P.load_subjects().keys())})
+            elif u.path == "/api/harvest_status":
+                self._send(200, _HARVEST)
             elif u.path == "/api/paper":
                 qs = urllib.parse.parse_qs(u.query)
                 self._send(200, paper_extra(qs.get("title", [""])[0],
@@ -618,6 +679,11 @@ class Handler(BaseHTTPRequestHandler):
                 st.pop("focus_dive", None)
                 P.save_state(st)
                 self._send(200, {"ok": True})
+            elif u.path == "/api/set_setting":                 # e.g. paper_browser
+                b = self._json_body()
+                self._send(200, set_setting(b.get("key", ""), b.get("value", "")))
+            elif u.path == "/api/harvest_start":               # large-scale fetch + file
+                self._send(200, harvest_start())
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa
@@ -736,7 +802,14 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 #refreshBtn .ico{display:inline-block}
 #refreshBtn.busy .ico{animation:spin .6s linear infinite}
 #refreshBtn.busy{opacity:.6}
-.tabs{flex-basis:100%;display:flex;gap:2px;margin:10px -32px -14px;padding:0 32px;border-top:1px solid var(--line)}
+.tabs{flex-basis:100%;display:flex;align-items:center;gap:2px;margin:10px -32px -14px;padding:0 32px;border-top:1px solid var(--line)}
+.tabsp{flex:1}
+.hv{background:var(--accent);border:0;color:#fff;border-radius:7px;padding:7px 13px;font-weight:700;font-size:13px;cursor:pointer}
+.hv:hover{filter:brightness(1.08)}
+.hv:disabled{opacity:.55;cursor:default}
+.hvmsg{color:var(--mut);font-size:12px;margin-right:4px;white-space:nowrap}
+.gear{background:none;border:0;color:var(--mut);font-size:17px;cursor:pointer;padding:4px 8px;margin-left:2px}
+.gear:hover{color:var(--fg)}
 .tab{background:none;border:0;color:var(--mut);padding:11px 18px;font-weight:700;font-size:14px;
   cursor:pointer;border-bottom:2px solid transparent}
 .tab:hover{color:var(--fg)}
@@ -777,6 +850,10 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="library" onclick="setTab('library')">Library</button>
     <button class="tab" data-tab="dives" onclick="setTab('dives')">📞 Dives <span class="tn" id="tabDiveN"></span></button>
+    <div class="tabsp"></div>
+    <span class="hvmsg" id="hvMsg"></span>
+    <button class="hv" id="hvBtn" onclick="doHarvest()" title="Fetch fresh papers across ALL your subjects and file the new ones into the corpus">⬇ Fetch new papers</button>
+    <button class="gear" onclick="openSettings()" title="Settings">⚙</button>
   </div>
 </header>
 <div class="chips" id="chips"></div>
@@ -797,14 +874,73 @@ const esc=s=>(""+(s==null?"":s)).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>
 // Open a paper's page. In the native PaperAgent.app window (WKWebView) window.open is
 // a no-op, so hand the URL to the Python bridge, which opens your default browser.
 // In an ordinary browser there's no bridge, so fall back to a normal new tab.
+// PAPER_BROWSER: null = setting unset (desktop app uses its env/default); "system" = OS default;
+// a bundle id = that browser. Set from the saved setting on boot / in settings.
+let PAPER_BROWSER=null;
 function openPaper(url){
   if(!url||url==="#")return;
   try{
     if(window.pywebview&&window.pywebview.api&&window.pywebview.api.open_external){
-      window.pywebview.api.open_external(url);return;
+      window.pywebview.api.open_external(url, PAPER_BROWSER);return;
     }
   }catch(e){}
   window.open(url,"_blank");
+}
+// ---- Settings (gear): which browser opens paper links ----
+function openSettings(){
+  const opts=[["system","System default"],["com.google.Chrome","Google Chrome"],["com.brave.Browser","Brave"],
+    ["org.mozilla.firefox","Firefox"],["com.apple.Safari","Safari"],["com.microsoft.edgemac","Microsoft Edge"],
+    ["company.thebrowser.Browser","Arc"]];
+  const cur=PAPER_BROWSER==null?"system":PAPER_BROWSER;
+  const known=opts.some(o=>o[0]===cur);
+  let sel=opts.map(o=>`<option value="${o[0]}" ${o[0]===cur?"selected":""}>${o[1]}</option>`).join("");
+  sel+=`<option value="__custom__" ${known?"":"selected"}>Custom bundle id…</option>`;
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2430,#11141a)">
+    <div class="x" onclick="closeDetail()">×</div><div class="cls">Settings</div>
+    <h2>Open paper links in</h2><div class="meta">Which browser the app opens paper links in — leaves your system default for everything else. “System default” uses the OS handler. Remembered across launches. (Applies in the desktop app.)</div></div>
+    <div class="bd">
+      <div class="lab">Browser</div>
+      <select id="setBrowser" class="fld" onchange="document.getElementById('setCustomWrap').style.display=this.value==='__custom__'?'':'none'">${sel}</select>
+      <div id="setCustomWrap" style="margin-top:12px;display:${known?'none':''}">
+        <div class="lab">Custom bundle id</div>
+        <input id="setCustom" class="fld" placeholder="e.g. com.vivaldi.Vivaldi" value="${known?'':esc(cur)}" autocomplete="off">
+      </div>
+      <div class="acts"><button onclick="saveSettings()">Save</button><button class="sec" onclick="closeDetail()">Cancel</button></div>
+      <div class="busy" id="setMsg"></div>
+    </div></div>`;
+  document.getElementById("modal").classList.add("open");
+}
+function saveSettings(){
+  let v=document.getElementById("setBrowser").value;
+  if(v==="__custom__")v=(document.getElementById("setCustom").value||"").trim();
+  const msg=document.getElementById("setMsg");msg.textContent="Saving…";
+  fetch("/api/set_setting",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({key:"paper_browser",value:v})}).then(r=>r.json()).then(d=>{
+    if(d.ok){PAPER_BROWSER=v;msg.textContent="Saved ✓ — "+(v==="system"?"system default":v);setTimeout(closeDetail,700);}
+    else msg.textContent="Failed: "+(d.error||"");}).catch(e=>{msg.textContent="Error";});
+}
+// ---- Large-scale harvest: fetch + file fresh papers across all subjects ----
+let _hvPoll=null;
+function doHarvest(){
+  const btn=document.getElementById("hvBtn"),msg=document.getElementById("hvMsg");
+  if(btn.disabled)return;
+  btn.disabled=true;msg.textContent="starting…";
+  fetch("/api/harvest_start",{method:"POST"}).then(r=>r.json()).then(d=>{
+    if(!d.ok&&!(d.status&&d.status.running)){btn.disabled=false;msg.textContent="couldn't start: "+(d.error||"");return;}
+    if(_hvPoll)clearInterval(_hvPoll);_hvPoll=setInterval(pollHarvest,1500);pollHarvest();
+  }).catch(e=>{btn.disabled=false;msg.textContent="error";});
+}
+function pollHarvest(){
+  fetch("/api/harvest_status").then(r=>r.json()).then(s=>{
+    const btn=document.getElementById("hvBtn"),msg=document.getElementById("hvMsg");if(!msg)return;
+    if(s.running){msg.textContent=`fetching ${s.i}/${s.n} · ${esc(s.current||"")} · +${s.added} new`;}
+    else{if(_hvPoll){clearInterval(_hvPoll);_hvPoll=null;}btn.disabled=false;
+      if(s.error)msg.textContent="error: "+s.error;
+      else{const m=Object.values(s.per||{}).filter(x=>x>0).length;
+        msg.textContent=`✓ added ${s.added} new paper${s.added===1?"":"s"} across ${m} subject${m===1?"":"s"}`;
+        doRefresh();setTimeout(()=>{if(msg.textContent[0]==="✓")msg.textContent="";},9000);}
+    }
+  }).catch(()=>{});
 }
 function hue(s){let h=0;for(const c of (s||""))h=(h*31+c.charCodeAt(0))%360;return h;}
 function cover(cls,subj,title){
@@ -1224,6 +1360,8 @@ fetch("/api/data").then(r=>r.json()).then(d=>{
     `${d.stats.papers} papers · ${d.stats.subjects} subjects · ${d.stats.reviews} reviewed · built ${d.generated_at}`;
   document.getElementById("foot").textContent=
     `Paper Agent dashboard · ${d.stats.recommendations} recommendations to date · ${d.stats.daily_runs} daily runs · reviews live from Obsidian · localhost only`;
+  PAPER_BROWSER=(d.settings&&Object.prototype.hasOwnProperty.call(d.settings,"paper_browser"))
+    ? d.settings.paper_browser : null;   // which browser opens paper links (null = app default)
   render();
   runMode();   // honor a ?mode=… deep link from the menu-bar app
   // Jump straight to a dive /phone-a-paper just finished, then forget it so a later

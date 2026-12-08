@@ -57,19 +57,23 @@ def _ensure_server():
     return False
 
 
-def _open_url(url):
-    """Open http(s) paper links (in PAPER_BROWSER_BUNDLE if set, via macOS `open -b`),
-    and hand obsidian:// — and anything else — to the system default handler so a note
-    opens in Obsidian. Falls back to the default browser if the chosen browser or the
-    `open` command isn't available (e.g. non-macOS)."""
+def _open_url(url, bundle=None):
+    """Open http(s) paper links in a chosen browser via macOS `open -b <bundle>`, and hand
+    obsidian:// — and anything else — to the system default handler so a note opens in Obsidian.
+
+    `bundle` is the per-call choice from the dashboard's settings (gear menu): a bundle id uses
+    that browser; the literal "system" forces the OS default (no -b); None/"" falls back to the
+    PAPER_BROWSER_BUNDLE env default. Falls back to the default browser if the chosen browser or
+    `open` isn't available (e.g. non-macOS)."""
     if not url:
         return
+    b = bundle if (bundle not in (None, "")) else PAPER_BROWSER_BUNDLE
     if sys.platform == "darwin":
         try:
-            if url.startswith(("http://", "https://")) and PAPER_BROWSER_BUNDLE:
-                subprocess.run(["open", "-b", PAPER_BROWSER_BUNDLE, url], check=True)
+            if url.startswith(("http://", "https://")) and b and b != "system":
+                subprocess.run(["open", "-b", b, url], check=True)
             else:
-                subprocess.run(["open", url], check=True)   # obsidian:// + default browser
+                subprocess.run(["open", url], check=True)   # obsidian:// + system default
             return
         except Exception:  # noqa - fall through to the cross-platform default
             pass
@@ -80,9 +84,9 @@ class Api:
     """JS bridge: the page calls window.pywebview.api.open_external(url) so paper links
     and review notes open from the user's shell (WKWebView blocks window.open)."""
 
-    def open_external(self, url):
+    def open_external(self, url, bundle=None):
         if url and url.startswith(("http://", "https://", "obsidian://", "file://")):
-            _open_url(url)
+            _open_url(url, bundle)
         return True
 
 

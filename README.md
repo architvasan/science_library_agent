@@ -164,9 +164,17 @@ look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
 - **＋ New category** (chip row) — create a subject; add search terms to let the daily job
   grow it, or leave them blank for a manual bucket.
 
-These write to your library/`subjects.json`/review folder locally; the unattended daily
-job never uses them. Open paper links in a specific browser (leaving your system default
-alone) by setting `PAPER_BROWSER_BUNDLE`, e.g. `com.brave.Browser`, for the desktop app.
+- **⬇ Fetch new papers** (tab bar) — a large-scale, on-demand sweep: pulls fresh candidates
+  across **all** your subjects and files the new ones into the corpus (deduped). It's a free,
+  no-Claude version of the daily fetch, runs on a background thread with live progress, and only
+  runs when you click it.
+- **⚙ Settings** (tab bar) — choose which browser opens paper links (System default / Chrome /
+  Brave / Firefox / Safari / Edge / Arc / custom bundle id), remembered across launches; applies
+  in the desktop app and overrides the `PAPER_BROWSER_BUNDLE` env default below.
+
+These write to your library/`subjects.json`/review folder/`state.json` locally; the unattended
+daily job never uses them. You can also set a default browser for paper links (leaving your system
+default alone) via the `PAPER_BROWSER_BUNDLE` env var, e.g. `com.brave.Browser`, for the desktop app.
 
 ### Native desktop app (macOS, optional)
 Prefer a real app window over a browser tab? Build **PaperAgent.app** — the same
