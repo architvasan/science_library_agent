@@ -60,17 +60,39 @@ python3 "$SLA_ROOT/src/literature_dive.py" add --from <SCRATCH>/phone.json \
 ```
 The engine dedups via the seen index (`added` may be < requested if some were already stored).
 
-### 6. Optionally open the dashboard
-The page loads its data on boot, so an already-open window won't show the new papers until it
-reloads. Launch/relaunch the viewer so it serves fresh data — either the desktop app
-(`python3 "$SLA_ROOT/src/desktop_app.py"`, needs the UI venv) or the plain server
-(`python3 "$SLA_ROOT/src/serve_dashboard.py"` and open the printed localhost URL). Then point the user
-at the category's chip. If they didn't ask to see it, just offer in one line.
+### 6. Record the dive report (this is what opens in the app)
+Write a dive JSON and record it — this becomes a **Dives** tab entry in the dashboard: the papers,
+**why each helps the task**, and the **plan you'll follow**. Build `<SCRATCH>/dive.json`:
+```json
+{
+  "concept": "<the concept>",
+  "task": "<one line: what the user was actually working on>",
+  "category": "<Name>", "category_created": true,
+  "papers": [ {"title":"…","why":"how THIS paper helps the task (tie it to the task, not a summary)",
+               "url":"…","doi":"…","year":2024,"source":"…"} ],
+  "plan": ["step 1 you'll take based on these papers", "step 2", "…"]
+}
+```
+Pull each paper's title/url/doi/year/source from the candidates you filed; write the `why` and `plan`
+yourself. Then:
+```
+python3 "$SLA_ROOT/src/literature_dive.py" report --from <SCRATCH>/dive.json
+```
+This appends the dive (history kept, newest first) and marks it so the dashboard jumps straight to it
+on next launch. The `plan` is the heart of it — concrete next steps, not a recap.
 
-### 7. Report
-List the papers you filed with a one-line **why it helps this concept** for each (not a generic
-summary), name the category (say if you created it), and note what the library already had (the corpus
-matches). Be honest about coverage gaps and anything you couldn't find.
+### 7. Open the dashboard (lands on the new dive)
+The page loads its data on boot, so (re)launch the viewer and it opens straight to this dive's report
+in the **Dives** tab (which persists to revisit): the desktop app
+(`python3 "$SLA_ROOT/src/desktop_app.py"`, needs the UI venv) or the plain server
+(`python3 "$SLA_ROOT/src/serve_dashboard.py"`, open the printed localhost URL). If a window is already
+open, its ⟳ Refresh button / refocusing loads the new dive into the Dives tab, but only a (re)launch
+auto-jumps to it.
+
+### 8. Report in chat
+Also summarize: the papers you filed with a one-line **why it helps** for each, the category (say if
+you created it), the **plan**, and what the library already had (the corpus matches). Be honest about
+coverage gaps and anything you couldn't find.
 
 ## Guardrails
 - Only `web-new` papers get filed; never fabricate a paper, DOI, or abstract. Everything filed comes
