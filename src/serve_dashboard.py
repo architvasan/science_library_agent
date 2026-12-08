@@ -32,25 +32,24 @@ _norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
 def load_corpus():
-    """Every stored paper across the 14 subjects, newest-added first per subject."""
+    """Every stored paper across your subjects, newest-added first per subject."""
     subjects = P.load_subjects()
     out = []
     for name, cfg in subjects.items():
         p = P.metadata_path(name)
-        if not os.path.exists(p):
-            continue
         recs = []
-        with open(p) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    r = json.loads(line)
-                except Exception:  # noqa
-                    continue
-                recs.append(r)
-        recs.sort(key=lambda r: (r.get("added_at") or "", r.get("year") or 0), reverse=True)
+        if os.path.exists(p):           # a brand-new category has no file yet — keep it (empty)
+            with open(p) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except Exception:  # noqa
+                        continue
+                    recs.append(r)
+            recs.sort(key=lambda r: (r.get("added_at") or "", r.get("year") or 0), reverse=True)
         out.append({"name": name, "class": cfg.get("class", "method"), "papers": recs})
     return out
 

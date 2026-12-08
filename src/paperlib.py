@@ -895,7 +895,7 @@ def add_subject(name, cls="method", arxiv_cats=None, arxiv_terms=None, epmc_term
     with open(SUBJECTS_PATH) as f:
         data = json.load(f)
     subs = data.setdefault("subjects", {})
-    if name in subs:
+    if any(name.lower() == k.lower() for k in subs):       # case-insensitive: no near-dupes
         return False, "a subject with that name already exists"
     sources = {}
     if arxiv_cats or arxiv_terms:
