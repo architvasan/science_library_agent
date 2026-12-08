@@ -190,6 +190,14 @@ python3 scripts/build_mac_app.py        # creates .venv-ui + PaperAgent.app
 open PaperAgent.app                      # or double-click it in Finder
 ```
 
+> **First launch (Gatekeeper):** this is an unsigned local build, so macOS may say
+> *"PaperAgent.app cannot be opened because the developer cannot be verified."* Don't
+> drag it to the Trash — **right-click (or Control-click) the app → Open → Open** once to
+> approve it (on macOS 15+ use **System Settings → Privacy & Security → Open Anyway**).
+> After that, a normal double-click works. You may also get a one-time prompt for access to
+> your library folder — approve it. `open PaperAgent.app` from the terminal bypasses the
+> prompt entirely.
+
 The window starts the local server itself and is fully self-sufficient (search, random,
 by-title, recommend, detail panels). This is the **only** part of the project that uses
 third-party packages (`pywebview`, see `requirements-ui.txt`); they're isolated in a
