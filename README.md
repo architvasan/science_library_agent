@@ -190,6 +190,29 @@ Design decisions are in [docs/adr/0001-local-web-app-over-static.md](docs/adr/00
 [docs/adr/0003-read-write-dashboard.md](docs/adr/0003-read-write-dashboard.md);
 vocabulary in [GLOSSARY.md](GLOSSARY.md).
 
+## `/phone-a-paper` skill (concept → filed literature)
+
+A Claude Code skill (`skills/phone-a-paper/`) that turns a concept you're working on into
+**real, filed literature**. Given a concept — a target, method, or claim — Claude dives the
+local library *and* the live web (arXiv + Europe PMC + Crossref), curates the papers that
+genuinely bear on it, files them into the corpus under a fitting category (creating one, with
+auto-grown search terms, if none fits), optionally opens the dashboard to show them, and
+reports each paper with *why it helps*. The network pulls and corpus writes are done by a
+pure-stdlib engine, `src/literature_dive.py`, reusing the same fetch/add layer as the daily
+job and the dashboard (one code path, no reimplementation):
+
+```bash
+# pull candidates for a concept (arXiv + Europe PMC, precise AND-match + local corpus matches)
+python3 src/literature_dive.py search --concept "allosteric kinase modulation" --out /tmp/lit.json
+# resolve a known paper by (fuzzy) title to an addable record
+python3 src/literature_dive.py lookup --title "Highly accurate protein structure prediction …"
+# file the chosen candidates into a category (create it if missing)
+python3 src/literature_dive.py add --from /tmp/lit.json --idx 0,2,5 --category NewTopic --create
+```
+
+Claude curates between `search` and `add`; the engine never fabricates, dedups via the seen
+index, and only ever appends. See `skills/phone-a-paper/SKILL.md` for install + usage.
+
 ## Layout
 ```
 science_library_agent/            # this repo (the tool)
@@ -197,7 +220,9 @@ science_library_agent/            # this repo (the tool)
 │                   enrich_notes.py, read_reviews.py, add_papers.py,
 │                   config_env.py, agent_prompt.md,
 │                   serve_dashboard.py, recommend_now.py, backfill_hooks.py,
+│                   literature_dive.py   (/phone-a-paper engine),
 │                   desktop_app.py, menubar_app.py   (optional macOS UI)
+├── skills/         phone-a-paper/   (Claude Code skill)
 ├── GLOSSARY.md, docs/adr/   (vocabulary + decisions)
 ├── scripts/        setup.py, daily_run.sh, build_mac_app.py  (+ generated/ scheduler files)
 ├── docs/           obsidian.md, templates/
