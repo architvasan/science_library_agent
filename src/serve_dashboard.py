@@ -634,7 +634,7 @@ header{position:sticky;top:0;z-index:40;background:rgba(11,13,16,.92);backdrop-f
 .search button{background:var(--accent);border:0;color:#fff;border-radius:8px;padding:0 15px;font-weight:600;cursor:pointer;white-space:nowrap}
 .search button.alt{background:var(--bg2);border:1px solid var(--line);color:var(--fg)}
 .search button.alt:hover{border-color:#3a4252}
-.stat{color:var(--mut);font-size:12px}
+.stat{color:var(--mut);font-size:12px;flex-basis:100%;margin-top:-4px}
 .chips{padding:12px 32px 0;display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--bg2);border:1px solid var(--line);color:var(--mut);border-radius:999px;
   padding:5px 12px;font-size:12.5px;cursor:pointer;user-select:none}
@@ -723,6 +723,10 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 .hero .herohint{color:var(--mut);font-size:12px;margin-left:10px}
 .chip.add{background:transparent;border:1px dashed var(--mut);color:var(--mut)}
 .chip.add:hover{color:var(--fg);border-color:var(--fg)}
+@keyframes spin{to{transform:rotate(360deg)}}
+#refreshBtn .ico{display:inline-block}
+#refreshBtn.busy .ico{animation:spin .6s linear infinite}
+#refreshBtn.busy{opacity:.6}
 </style></head>
 <body>
 <header>
@@ -732,6 +736,7 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
     <button type="submit">Search new ↗</button>
     <button type="button" class="alt" onclick="doTitle()" title="Find a paper by title (typos OK)">By title</button>
     <button type="button" class="alt" onclick="doRandom()" title="A random fresh set across all your subjects">🎲 Random</button>
+    <button type="button" class="alt" id="refreshBtn" onclick="doRefresh()" title="Reload your library — pick up papers added by the daily job or /phone-a-paper (no relaunch)"><span class="ico">⟳</span> Refresh</button>
   </form>
   <div class="stat" id="stat"></div>
 </header>
@@ -934,10 +939,19 @@ function doMoreLike(id){const p=CARD_REG[id];if(!p)return;
         refreshData(()=>loadPaperExtra(p));}
       else el.innerHTML=`<div class="busy">Couldn't get one: ${esc(rec.error||"error")}</div>`;})
     .catch(e=>{el.innerHTML=`<div class="busy">Error: ${esc(""+e)}</div>`;});}
-function refreshData(cb){fetch("/api/data").then(r=>r.json()).then(nd=>{DATA=nd;
-  const st=document.getElementById("stat");
-  if(st)st.textContent=`${nd.stats.papers} papers · ${nd.stats.subjects} subjects · ${nd.stats.reviews} reviewed · built ${nd.generated_at}`;
-  if(cb)cb();});}
+function updateStat(nd){const st=document.getElementById("stat");
+  if(st)st.textContent=`${nd.stats.papers} papers · ${nd.stats.subjects} subjects · ${nd.stats.reviews} reviewed · built ${nd.generated_at}`;}
+function refreshData(cb){fetch("/api/data").then(r=>r.json()).then(nd=>{DATA=nd;updateStat(nd);if(cb)cb();});}
+// Manual refresh (⟳ button): reload the corpus and re-render the current view — picks up
+// papers added OUTSIDE this window (the daily job, /phone-a-paper) without a relaunch.
+function doRefresh(){const b=document.getElementById("refreshBtn");if(b)b.classList.add("busy");
+  fetch("/api/data").then(r=>r.json()).then(nd=>{DATA=nd;updateStat(nd);render();})
+    .catch(()=>{}).finally(()=>{if(b)b.classList.remove("busy");});}
+// Auto-refresh when the window regains focus / becomes visible: quietly reload, and only
+// re-render if the library actually changed, so it never jostles the view for nothing.
+function quietRefresh(){fetch("/api/data").then(r=>r.json()).then(nd=>{
+  const changed=!DATA||nd.generated_at!==DATA.generated_at||nd.stats.papers!==DATA.stats.papers||nd.stats.subjects!==DATA.stats.subjects;
+  DATA=nd;updateStat(nd);if(changed)render();}).catch(()=>{});}
 // Feature 5: add a new category (in-page form; WKWebView has no window.prompt).
 function addCategory(){
   document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2430,#11141a)">
@@ -1124,6 +1138,10 @@ fetch("/api/data").then(r=>r.json()).then(d=>{
   render();
   runMode();   // honor a ?mode=… deep link from the menu-bar app
 }).catch(e=>{document.getElementById("main").innerHTML=`<div class="empty">Failed to load: ${e}</div>`;});
+
+// Pick up outside changes when you come back to the window (no polling, no relaunch).
+window.addEventListener("focus", quietRefresh);
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) quietRefresh(); });
 </script>
 </body></html>"""
 
