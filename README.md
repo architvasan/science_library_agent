@@ -72,6 +72,11 @@ scripts/daily_run.sh                 # fetch + enrich + digest + select + commit
 scripts/daily_run.sh --fetch-only    # everything except the Claude step (no LLM, no cost)
 ```
 
+Install the `/phone-a-paper` skill (concept → filed literature, in Claude Code):
+```bash
+python3 scripts/install_skill.py     # → ~/.claude/skills/phone-a-paper/, paths baked in
+```
+
 ## Defining your subjects
 Edit `subjects.json` (one folder per subject is created in the library):
 ```json
