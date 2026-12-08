@@ -101,6 +101,11 @@ coverage gaps and anything you couldn't find.
 - The search is scoped to the categories the library already tracks, so results stay in your domains.
 
 ## Installing this skill
-Copy this directory to `~/.claude/skills/phone-a-paper/` (or your project's `.claude/skills/`), set
-`SLA_ROOT` to your checkout (and `SLA_CONFIG` if you use one), and replace the `$SLA_ROOT` references
-above with the absolute path so the skill works from any working directory.
+Run the installer from your checkout — it copies this skill to `~/.claude/skills/phone-a-paper/` and
+bakes in the absolute `$SLA_ROOT` path so it works from any working directory:
+```
+python3 scripts/install_skill.py                 # --dest ./.claude/skills for a project-scoped skill
+python3 scripts/install_skill.py --config ~/my/config.json   # if your config lives elsewhere
+```
+(Manual alternative: copy this directory to `~/.claude/skills/phone-a-paper/` and replace the
+`$SLA_ROOT` references above with the absolute path to your checkout.)
