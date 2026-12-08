@@ -63,6 +63,10 @@ else:
 VAULT_REVIEWS_DIR = os.path.join(VAULT_AGENT_DIR, "Reviews")          # watched note folder
 VAULT_REVIEWS_FILE = os.path.join(VAULT_AGENT_DIR, "Reviews.md")       # single-file quick jots
 VAULT_REC_FILE = os.path.join(VAULT_AGENT_DIR, "Recommendations.md")   # running rec log
+# Name of the Obsidian vault as Obsidian knows it, for obsidian:// deep links from the
+# dashboard ("Open note in Obsidian"). Unset => no deep link (the note file still opens
+# via the OS default .md handler). Only meaningful for Obsidian users.
+OBSIDIAN_VAULT_NAME = _CFG.get("obsidian_vault_name") if _vault else None
 
 UA = {"User-Agent": "science-library-agent/1.0 (+https://github.com/architvasan/science_library_agent)"}
 
@@ -772,3 +776,153 @@ def append_records(subject, records, state):
             seen_subject.add(k)
             written += 1
     return written
+
+
+# ---------------------------------------------------------------- dashboard write-back
+# Powers the read-WRITE dashboard features (review notes, lineage, reorganizing papers,
+# new subjects). The unattended daily job does not use any of these. All are Obsidian-
+# optional: with no vault configured, notes still live under the library's _daily/Reviews
+# and open via the OS default .md handler (obsidian_uri just returns None).
+
+def obsidian_uri(note_path):
+    """obsidian://open URI for a note, or None if no obsidian_vault_name is configured."""
+    if not OBSIDIAN_VAULT_NAME:
+        return None
+    base = os.path.splitext(os.path.basename(note_path))[0]
+    rel = VAULT_REVIEWS_RELPATH.strip("/")
+    return ("obsidian://open?vault=" + urllib.parse.quote(OBSIDIAN_VAULT_NAME)
+            + "&file=" + urllib.parse.quote(f"{rel}/{base}"))
+
+
+def _title_key(title):
+    return re.sub(r"[^a-z0-9]", "", (title or "").lower())
+
+
+def review_note_for(title):
+    """Path of the existing review note whose frontmatter title matches, else None."""
+    key = _title_key(title)
+    if not key:
+        return None
+    for path, fm, _body in iter_review_notes():
+        if _title_key(fm.get("title") or "") == key:
+            return path
+    return None
+
+
+def ensure_review_note(paper):
+    """Path of a review note for this paper, creating a stub if absent. Works for ANY
+    paper, not just a daily recommendation (the hook becomes the 'why' line)."""
+    existing = review_note_for(paper.get("title", ""))
+    if existing:
+        return existing
+    p = dict(paper)
+    if not p.get("pitch"):
+        p["pitch"] = paper.get("hook", "") or "(added from the dashboard)"
+    return write_recommendation_stub(p)
+
+
+def read_review_note(title):
+    """Structured review-note content for the detail panel (None-safe). file_url lets the
+    UI open the note even when there is no Obsidian deep link."""
+    path = review_note_for(title)
+    if not path:
+        return {"exists": False}
+    try:
+        with open(path) as f:
+            fm, body = parse_note(f.read())
+    except Exception:  # noqa
+        return {"exists": False}
+    secs = extract_sections(body)
+    return {
+        "exists": True,
+        "status": (fm.get("status") or "").strip(),
+        "verdict": (fm.get("verdict") or "").strip(),
+        "reviewed": bool(note_is_reviewed(fm, body)),
+        "review": review_text(fm, body).strip()[:4000],
+        "more": (secs.get("More like this", "") or "").strip(),
+        "less": (secs.get("Less like this", "") or "").strip(),
+        "obsidian_url": obsidian_uri(path),
+        "file_url": "file://" + urllib.parse.quote(path),
+        "note_file": os.path.basename(path),
+    }
+
+
+def move_paper(from_subject, to_subject, key):
+    """Move the record with norm_key==key between subjects' metadata.jsonl (feature 6).
+    Returns the moved record, or None if not found. Never deletes."""
+    src = metadata_path(from_subject)
+    if not os.path.exists(src) or from_subject == to_subject:
+        return None
+    kept, moved = [], None
+    with open(src) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:  # noqa
+                continue
+            if moved is None and norm_key(rec) == key:
+                moved = rec
+            else:
+                kept.append(rec)
+    if moved is None:
+        return None
+    os.makedirs(os.path.join(ROOT, to_subject), exist_ok=True)
+    if key not in existing_keys(to_subject):
+        with open(metadata_path(to_subject), "a") as f:
+            f.write(json.dumps(moved, ensure_ascii=False) + "\n")
+    tmp = src + ".tmp"                                  # rewrite source without the record
+    with open(tmp, "w") as f:
+        for rec in kept:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    os.replace(tmp, src)
+    st = load_state()                                  # repoint the seen index
+    seen = st.setdefault("seen", {})
+    if key in seen and isinstance(seen[key], dict):
+        seen[key]["subject"] = to_subject
+    save_state(st)
+    return moved
+
+
+def add_subject(name, cls="method", arxiv_cats=None, arxiv_terms=None, epmc_terms=None):
+    """Create a new subject in subjects.json + its corpus dir (feature 5).
+    Returns (ok, message)."""
+    name = re.sub(r"[^A-Za-z0-9]", "", (name or "").strip())
+    if not name:
+        return False, "name must be alphanumeric"
+    with open(SUBJECTS_PATH) as f:
+        data = json.load(f)
+    subs = data.setdefault("subjects", {})
+    if name in subs:
+        return False, "a subject with that name already exists"
+    sources = {}
+    if arxiv_cats or arxiv_terms:
+        sources["arxiv"] = {"cats": list(arxiv_cats or []), "terms": list(arxiv_terms or [])}
+    if epmc_terms:
+        sources["europepmc"] = {"terms": list(epmc_terms)}
+    subs[name] = {"class": "bio" if cls == "bio" else "method", "sources": sources}
+    tmp = SUBJECTS_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, SUBJECTS_PATH)
+    os.makedirs(os.path.join(ROOT, name), exist_ok=True)
+    return True, name
+
+
+def record_lineage(parent_key, parent_title, child_key, child_title):
+    """Note that child was recommended because of parent (feature 4 lineage)."""
+    st = load_state()
+    lin = st.setdefault("lineage", [])
+    lin.append({"parent_key": parent_key, "parent_title": parent_title,
+                "child_key": child_key, "child_title": child_title,
+                "date": datetime.now().strftime("%Y-%m-%d")})
+    save_state(st)
+
+
+def lineage_for(key):
+    """{'parents': [...], 'children': [...]} lineage entries touching this paper."""
+    lin = load_state().get("lineage", [])
+    return {"parents": [l for l in lin if l.get("child_key") == key],
+            "children": [l for l in lin if l.get("parent_key") == key]}

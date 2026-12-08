@@ -124,8 +124,9 @@ def build_payload():
     def review_of(title):
         return revs.get(_norm(title), {})
 
-    # annotate corpus cards with hook + review badge
+    # annotate corpus cards with hook + review badge; collect the reviewed ones
     total = 0
+    reviewed = []
     for shelf in corpus:
         for r in shelf["papers"]:
             total += 1
@@ -133,9 +134,15 @@ def build_payload():
             r["review"] = review_of(r.get("title", ""))
             # keep payload lean: drop the big duplicate field
             r.pop("summary", None)
+            if r["review"].get("reviewed"):
+                rc = dict(r)
+                rc["subject"], rc["class"] = shelf["name"], shelf["class"]
+                reviewed.append(rc)
 
     for r in recs:
         r["review"] = review_of(r.get("title", ""))
+        if r["review"].get("reviewed"):
+            reviewed.append(r)
 
     hero = recs[0] if recs else None
     picked = recs[1:] if len(recs) > 1 else []
@@ -150,7 +157,9 @@ def build_payload():
         "hero": hero,
         "picked": picked,
         "reading_list": reading_list,
+        "reviewed": reviewed,
         "subjects": corpus,
+        "subject_names": [s["name"] for s in corpus],
         "stats": {"papers": total, "subjects": len(corpus),
                   "reviews": n_reviewed, "daily_runs": state.get("daily_runs", 0),
                   "recommendations": len(recs)},
@@ -396,6 +405,125 @@ def title_lookup(q):
     return {"label": "📄 Best matches for: " + q, "results": out[:8]}
 
 
+# ---------------------------------------------- notes / lineage / related / reorganize
+def _card_key(d):
+    """norm_key from the fields a dashboard card carries."""
+    return P.norm_key({"id": d.get("id"), "doi": d.get("doi"),
+                       "title": d.get("title"), "url": d.get("url")})
+
+
+def related_papers(title, text, limit=6):
+    """Fast, free keyword-overlap neighbours from the local corpus (feature 4)."""
+    toks = set(_sig_tokens((title or "") + " " + (text or "")))
+    if not toks:
+        return []
+    self_k = P._title_key(title)
+    scored = []
+    for shelf in load_corpus():
+        for r in shelf["papers"]:
+            if P._title_key(r.get("title", "")) == self_k:
+                continue
+            hay = set(_sig_tokens(r.get("title", "") + " "
+                                  + (r.get("abstract") or r.get("hook") or "")))
+            ov = len(toks & hay)
+            if ov:
+                r2 = dict(r)
+                r2["subject"], r2["class"] = shelf["name"], shelf["class"]
+                r2["hook"] = P.hook_for(r)
+                r2.pop("summary", None)
+                r2["_ov"] = ov
+                scored.append(r2)
+    scored.sort(key=lambda r: (r["_ov"], r.get("year") or 0), reverse=True)
+    for r in scored:
+        r.pop("_ov", None)
+    return scored[:limit]
+
+
+def suggest_subject(title, text):
+    """Best-fit existing subject for a paper (feature 7) — a fast, free classifier:
+    score each subject by (a) overlap with its configured search terms and (b) keyword
+    similarity to its existing papers. Returns a subject name, or None."""
+    toks = set(_sig_tokens((title or "") + " " + (text or "")))
+    if not toks:
+        return None
+    subs = P.load_subjects()
+    scores = {name: 0.0 for name in subs}
+    for name, cfg in subs.items():                         # (a) configured terms
+        for src in (cfg.get("sources") or {}).values():
+            for term in src.get("terms", []):
+                tt = set(_sig_tokens(term))
+                if tt and tt <= toks:
+                    scores[name] += 3.0
+                elif tt & toks:
+                    scores[name] += 0.5 * len(tt & toks)
+    for shelf in load_corpus():                            # (b) similarity to its papers
+        name = shelf["name"]
+        if name not in scores:
+            continue
+        best = 0
+        for r in shelf["papers"]:
+            hay = set(_sig_tokens(r.get("title", "") + " "
+                                  + (r.get("abstract") or r.get("hook") or "")))
+            best = max(best, len(toks & hay))
+        scores[name] += 0.5 * best
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    return ranked[0][0] if ranked and ranked[0][1] > 0 else None
+
+
+def _clean_record(b):
+    """Build a corpus metadata record from the fields a dashboard card carries."""
+    return {
+        "id": b.get("id"), "doi": b.get("doi"),
+        "title": (b.get("title") or "").strip(),
+        "authors": b.get("authors") or [],
+        "year": b.get("year"), "source": b.get("source") or "added",
+        "url": b.get("url") or "", "abstract": b.get("abstract") or "",
+        "hook": b.get("hook") or b.get("pitch") or "",
+        "added_at": datetime.now().strftime("%Y-%m-%d"),
+    }
+
+
+def add_to_library(b):
+    """Add a (searched) paper to a subject's corpus (feature 7). Returns {ok, subject}."""
+    sub = b.get("subject", "")
+    if sub not in P.load_subjects():
+        return {"ok": False, "error": "unknown subject"}
+    if not (b.get("title") or "").strip():
+        return {"ok": False, "error": "no title"}
+    rec = _clean_record(b)
+    st = P.load_state()
+    n = P.append_records(sub, [rec], st)
+    P.save_state(st)
+    return {"ok": True, "subject": sub, "added": n}       # n==0 => already present
+
+
+def paper_extra(title, hint):
+    """Dynamic detail-panel data: the review note, lineage, related papers, and a
+    suggested category for papers not yet in the library."""
+    return {"note": P.read_review_note(title),
+            "lineage": P.lineage_for(P._title_key(title)),
+            "related": related_papers(title, hint),
+            "suggest": suggest_subject(title, hint)}
+
+
+def recommend_similar(paper):
+    """Ask the real agent for a paper similar to one already read, and record the
+    parent->child lineage (feature 4). Costs tokens + ~1-2 min, like a daily rec."""
+    title = (paper.get("title") or "").strip()
+    if not title:
+        return {"ok": False, "recommendation": {"error": "no title"}}
+    hook = (paper.get("hook") or "").strip()
+    steer = (f'Recommend a paper SIMILAR to one the user already read and valued: '
+             f'"{title}". ' + (f"It is about: {hook} " if hook else "")
+             + "Find a methodologically or conceptually adjacent paper they would read "
+               "next — not that same paper, and nothing already in rec_history.")
+    ok, res = recommend_now.recommend(steer[:600])
+    if ok and isinstance(res, dict) and res.get("title"):
+        P.record_lineage(P._title_key(title), title,
+                         P._title_key(res["title"]), res["title"])
+    return {"ok": ok, "recommendation": res}
+
+
 # ------------------------------------------------------------------ http handler
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet; we print our own startup line
@@ -437,20 +565,51 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, title_lookup(q))
             elif u.path == "/api/subjects":
                 self._send(200, {"subjects": sorted(P.load_subjects().keys())})
+            elif u.path == "/api/paper":
+                qs = urllib.parse.parse_qs(u.query)
+                self._send(200, paper_extra(qs.get("title", [""])[0],
+                                            qs.get("hint", [""])[0]))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa  — never let the dev server 500 silently
             self._send(500, {"error": repr(e)})
 
+    def _json_body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+        try:
+            return json.loads(raw or "{}")
+        except Exception:  # noqa
+            return {}
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         try:
             if u.path == "/api/recommend":
-                n = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(n).decode("utf-8") if n else "{}"
-                steer = (json.loads(body or "{}").get("steer") or "").strip()[:200]
+                steer = (self._json_body().get("steer") or "").strip()[:200]
                 ok, res = recommend_now.recommend(steer)
                 self._send(200, {"ok": ok, "recommendation": res})
+            elif u.path == "/api/recommend_similar":          # feature 4
+                self._send(200, recommend_similar(self._json_body()))
+            elif u.path == "/api/open_note":                   # feature 1
+                b = self._json_body()
+                path = P.ensure_review_note(b)
+                self._send(200, {"ok": True, "obsidian_url": P.obsidian_uri(path),
+                                 "file_url": "file://" + urllib.parse.quote(path),
+                                 "note_file": os.path.basename(path)})
+            elif u.path == "/api/add_subject":                 # feature 5
+                b = self._json_body()
+                ok, msg = P.add_subject(
+                    b.get("name", ""), b.get("class", "method"),
+                    b.get("arxiv_cats") or [], b.get("arxiv_terms") or [],
+                    b.get("epmc_terms") or [])
+                self._send(200, {"ok": ok, "message": msg})
+            elif u.path == "/api/move_paper":                  # feature 6
+                b = self._json_body()
+                moved = P.move_paper(b.get("from", ""), b.get("to", ""), _card_key(b))
+                self._send(200, {"ok": bool(moved), "to": b.get("to", "")})
+            elif u.path == "/api/add_to_library":              # feature 7
+                self._send(200, add_to_library(self._json_body()))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa
@@ -548,6 +707,23 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
   padding:9px 16px;cursor:pointer;font-size:13.5px}
 .sheet .acts .sec{background:var(--bg2);color:var(--fg);border:1px solid var(--line);font-weight:600}
 .sheet .scores{margin-top:14px;display:flex;gap:7px;flex-wrap:wrap}
+.sheet .note{font-size:13.5px;color:#d7dde4;line-height:1.55;background:#111722;border:1px solid var(--line);
+  border-radius:10px;padding:12px 14px;white-space:pre-wrap;max-height:26vh;overflow:auto}
+.sheet .note .mk{color:var(--mut);font-size:11.5px;margin-top:8px}
+.sheet .lin{font-size:13px;color:#cfd6df;line-height:1.5}
+.sheet .lin .arrow{color:var(--mut)}
+.sheet .mini{display:flex;gap:10px;overflow-x:auto;padding:4px 0 6px}
+.sheet .mini .m{flex:0 0 180px;background:#12151b;border:1px solid var(--line);border-radius:9px;padding:9px 11px;cursor:pointer}
+.sheet .mini .m:hover{border-color:#3a4252}
+.sheet .mini .mt{font-size:12.5px;color:#fff;font-weight:600;max-height:3.6em;overflow:hidden;line-height:1.2}
+.sheet .mini .ms{font-size:11px;color:var(--mut);margin-top:4px}
+.sheet .mv{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.sheet .mv select{background:var(--bg2);border:1px solid var(--line);color:var(--fg);border-radius:7px;padding:7px 10px;font-size:13px}
+.sheet .busy{color:#e9c46a;font-size:12.5px}
+.sheet .fld{width:100%;background:var(--bg2);border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:9px 12px;font-size:14px}
+.hero .herohint{color:var(--mut);font-size:12px;margin-left:10px}
+.chip.add{background:transparent;border:1px dashed var(--mut);color:var(--mut)}
+.chip.add:hover{color:var(--fg);border-color:var(--fg)}
 </style></head>
 <body>
 <header>
@@ -609,7 +785,7 @@ function card(p,opts={}){
   const rv=p.review||null;
   const hook=p.pitch||p.hook||"";
   const inc=p.in_corpus?`<span class="src">● in library</span>`:"";
-  const id=regCard({...p,_subj:subj,_cls:cls});
+  const id=regCard({...p,_subj:subj,_cls:cls,_corpus:opts.corpus||p.in_corpus||false});
   return `<div class="card" onclick="openDetail('${id}')">
     ${cover(cls,subj,p.title)}${badge(rv)}
     <div class="body">
@@ -619,9 +795,11 @@ function card(p,opts={}){
     </div></div>`;
 }
 
-// Detail panel: full blurb + full abstract + link out. Opened by clicking any card.
+// Detail panel: full blurb + abstract + your notes + lineage + related + actions.
+let CUR_DETAIL=null;
 function openDetail(id){
   const p=CARD_REG[id]; if(!p)return;
+  CUR_DETAIL=id;
   const subj=p.subject||p._subj||"", cls=p.class||p._cls||"";
   const h=hue(subj); const g=`linear-gradient(135deg,hsl(${h} 48% 26%),hsl(${(h+40)%360} 55% 15%))`;
   const blurb=p.pitch||p.hook||"";
@@ -631,11 +809,29 @@ function openDetail(id){
   const sc=Object.entries(p.scores||{}).map(([k,v])=>`<span class="pip">${esc(k)} <b>${v}</b></span>`).join("");
   let pdf="";
   if((p.url||"").includes("arxiv.org/abs/"))pdf=p.url.replace("/abs/","/pdf/");
+  const canMove=!!p._corpus;
+  const canAdd=!p._corpus&&!p.in_corpus;              // a searched/result paper not yet filed
+  const allSubs=((DATA&&DATA.subject_names)||[]);
+  const opts=allSubs.filter(s=>s!==subj)
+    .map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("");
+  const addOpts=allSubs.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("");
   const acts=[
     p.url?`<a href="#" onclick="openPaper('${esc(p.url)}');return false;">Open paper ↗</a>`:"",
     pdf?`<a href="#" class="sec" onclick="openPaper('${esc(pdf)}');return false;">PDF ↗</a>`:"",
+    `<button class="sec" onclick="doNote('${id}')">📝 Notes</button>`,
+    `<button class="sec" onclick="doMoreLike('${id}')">✨ More like this</button>`,
+    (canAdd&&addOpts)?`<button class="sec" onclick="toggleAdd()">➕ Add to library</button>`:"",
+    (canMove&&opts)?`<button class="sec" onclick="toggleMove()">🗂 Move…</button>`:"",
     `<button class="sec" onclick="closeDetail()">Close</button>`,
   ].filter(Boolean).join("");
+  const moveCtl=(canMove&&opts)?`<div class="mv" id="dmove" style="display:none">
+      <span>Move to</span><select id="dmoveSel">${opts}</select>
+      <button class="sec" onclick="doMove('${id}')">Move</button>
+      <span class="busy" id="dmoveMsg"></span></div>`:"";
+  const addCtl=(canAdd&&addOpts)?`<div class="mv" id="dadd" style="display:none">
+      <span>Add to</span><select id="daddSel">${addOpts}</select>
+      <button class="sec" onclick="doAdd('${id}')">Add</button>
+      <span class="busy" id="daddMsg"></span></div>`:"";
   document.getElementById("modal").innerHTML=`<div class="sheet">
     <div class="top" style="background:${g}">
       <div class="x" onclick="closeDetail()" title="Close">×</div>
@@ -645,15 +841,136 @@ function openDetail(id){
       ${sc?`<div class="scores">${sc}</div>`:""}
     </div>
     <div class="bd">
+      <div id="dmore"></div>
       ${blurb?`<div class="lab">Why it's interesting</div><div class="blurb">${esc(blurb)}</div>`:""}
       <div class="lab">Abstract</div>
       ${abs?`<div class="abs">${esc(abs)}</div>`:`<div class="none">No abstract stored for this entry — open the paper to read it.</div>`}
+      <div id="dlin"></div>
+      <div class="lab" style="margin-top:18px">Your notes &amp; review</div>
+      <div id="dnote"><div class="busy">loading…</div></div>
+      <div class="lab" style="margin-top:18px">Related in your library</div>
+      <div id="drel" class="mini"><div class="busy">loading…</div></div>
       <div class="acts">${acts}</div>
+      ${addCtl}
+      ${moveCtl}
     </div></div>`;
   document.getElementById("modal").classList.add("open");
+  loadPaperExtra(p);
 }
-function closeDetail(){const m=document.getElementById("modal");m.classList.remove("open");m.innerHTML="";}
+function closeDetail(){const m=document.getElementById("modal");m.classList.remove("open");m.innerHTML="";CUR_DETAIL=null;}
+function toggleAdd(){const m=document.getElementById("dadd");if(m)m.style.display=m.style.display==="none"?"flex":"none";}
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDetail();});
+function toggleMove(){const m=document.getElementById("dmove");if(m)m.style.display=m.style.display==="none"?"flex":"none";}
+
+// Pull the dynamic parts of the detail panel (review note, lineage, related, suggestion).
+function loadPaperExtra(p){
+  const hint=(p.hook||p.pitch||"").slice(0,200);
+  fetch("/api/paper?"+new URLSearchParams({title:p.title||"",hint}))
+    .then(r=>r.json()).then(d=>{renderNote(d.note);renderLineage(d.lineage);renderRelated(d.related);
+      const sel=document.getElementById("daddSel");               // pre-pick suggested category
+      if(sel&&d.suggest){sel.value=d.suggest;const m=document.getElementById("daddMsg");if(m)m.textContent="suggested: "+d.suggest;}})
+    .catch(()=>{});
+}
+function renderNote(n){
+  const el=document.getElementById("dnote"); if(!el)return;
+  if(!n||!n.exists){el.innerHTML=`<div class="none">No note yet — click “📝 Notes” to start one.</div>`;return;}
+  let body=n.review?esc(n.review):`<span class="none">Stub created; no written review yet.</span>`;
+  const bits=[];
+  if(n.status)bits.push("status: "+esc(n.status));
+  if(n.verdict)bits.push("verdict: "+esc(n.verdict));
+  if(n.more)bits.push("More like this: "+esc(n.more));
+  if(n.less)bits.push("Less like this: "+esc(n.less));
+  let h=`<div class="note">${body}${bits.length?`<div class="mk">${bits.join(" · ")}</div>`:""}</div>`;
+  const link=n.obsidian_url||n.file_url;
+  const label=n.obsidian_url?"Open note in Obsidian ↗":"Open note file ↗";
+  if(link)h+=`<div class="mv"><button class="sec" onclick="openPaper('${esc(link)}')">${label}</button></div>`;
+  el.innerHTML=h;
+}
+function renderLineage(lin){
+  const el=document.getElementById("dlin"); if(!el)return;
+  if(!lin||(!lin.parents.length&&!lin.children.length)){el.innerHTML="";return;}
+  let h=`<div class="lab" style="margin-top:18px">Lineage</div><div class="lin">`;
+  lin.parents.forEach(x=>{h+=`<div><span class="arrow">↳ recommended because you read</span> <b>${esc(x.parent_title)}</b></div>`;});
+  lin.children.forEach(x=>{h+=`<div><span class="arrow">→ led to recommendation</span> <b>${esc(x.child_title)}</b> <span class="mk">(${esc(x.date||"")})</span></div>`;});
+  el.innerHTML=h+`</div>`;
+}
+function renderRelated(rel){
+  const el=document.getElementById("drel"); if(!el)return;
+  if(!rel||!rel.length){el.innerHTML=`<div class="none">No close matches in your library.</div>`;return;}
+  el.innerHTML=rel.map(r=>{const id=regCard({...r,_subj:r.subject,_cls:r.class,_corpus:true});
+    return `<div class="m" onclick="openDetail('${id}')"><div class="mt">${esc(r.title)}</div>
+      <div class="ms">${esc(r.subject||"")}${r.year?" · "+r.year:""}</div></div>`;}).join("");
+}
+function _paperBody(p){return {title:p.title,authors:p.authors,year:p.year,subject:p.subject||p._subj,
+  class:p.class||p._cls,url:p.url,doi:p.doi,abstract:p.abstract,hook:p.hook||p.pitch};}
+// Feature 1: ensure (create if missing) the review note and open it (Obsidian or file).
+function doNote(id){const p=CARD_REG[id];if(!p)return;
+  const el=document.getElementById("dnote");if(el)el.insertAdjacentHTML("afterbegin",`<div class="busy">opening note…</div>`);
+  fetch("/api/open_note",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(_paperBody(p))})
+    .then(r=>r.json()).then(d=>{const link=d.obsidian_url||d.file_url; if(d.ok&&link){openPaper(link);loadPaperExtra(p);}});}
+// Feature 6: reorganize into another category.
+function doMove(id){const p=CARD_REG[id];if(!p)return;
+  const to=document.getElementById("dmoveSel").value, from=p.subject||p._subj||"";
+  const msg=document.getElementById("dmoveMsg");if(msg)msg.textContent="moving…";
+  fetch("/api/move_paper",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({from,to,title:p.title,url:p.url,doi:p.doi,id:p.id})})
+    .then(r=>r.json()).then(d=>{if(d.ok){if(msg)msg.textContent="moved to "+to+" ✓";
+      refreshData(()=>{closeDetail();render();});}else if(msg)msg.textContent="move failed";});}
+// Feature 7: file a searched paper into the library (category pre-suggested, user can change).
+function doAdd(id){const p=CARD_REG[id];if(!p)return;
+  const sub=document.getElementById("daddSel").value;
+  const msg=document.getElementById("daddMsg");if(msg)msg.textContent="adding…";
+  fetch("/api/add_to_library",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({..._paperBody(p),subject:sub,source:p.source})})
+    .then(r=>r.json()).then(d=>{if(d.ok){if(msg)msg.textContent=(d.added?"added to ":"already in ")+sub+" ✓";
+      refreshData(()=>{closeDetail();render();});}else if(msg)msg.textContent="add failed: "+(d.error||"");});}
+// Feature 4: ask the real agent for a similar read (costs tokens, ~1-2 min) + lineage.
+function doMoreLike(id){const p=CARD_REG[id];if(!p)return;
+  const el=document.getElementById("dmore");
+  el.innerHTML=`<div class="busy">Asking the agent for a similar read… (1–2 min, uses the Claude CLI)</div>`;
+  fetch("/api/recommend_similar",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({title:p.title,hook:p.hook||p.pitch})})
+    .then(r=>r.json()).then(d=>{const rec=d.recommendation||{};
+      if(d.ok){el.innerHTML=`<div class="busy">✓ New similar pick: ${esc(rec.title||"")} — see it on the dashboard.</div>`;
+        refreshData(()=>loadPaperExtra(p));}
+      else el.innerHTML=`<div class="busy">Couldn't get one: ${esc(rec.error||"error")}</div>`;})
+    .catch(e=>{el.innerHTML=`<div class="busy">Error: ${esc(""+e)}</div>`;});}
+function refreshData(cb){fetch("/api/data").then(r=>r.json()).then(nd=>{DATA=nd;
+  const st=document.getElementById("stat");
+  if(st)st.textContent=`${nd.stats.papers} papers · ${nd.stats.subjects} subjects · ${nd.stats.reviews} reviewed · built ${nd.generated_at}`;
+  if(cb)cb();});}
+// Feature 5: add a new category (in-page form; WKWebView has no window.prompt).
+function addCategory(){
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2430,#11141a)">
+    <div class="x" onclick="closeDetail()">×</div><div class="cls">New category</div>
+    <h2>Add a subject</h2><div class="meta">Add search terms to let the daily job grow it, or leave them blank for a manual bucket you fill by moving papers in.</div></div>
+    <div class="bd">
+      <div class="lab">Name (letters/numbers)</div><input id="ncName" class="fld" placeholder="e.g. SingleCellOmics" autocomplete="off">
+      <div class="lab" style="margin-top:12px">Type</div>
+      <select id="ncClass" class="fld"><option value="method">method</option><option value="bio">bio</option></select>
+      <div class="lab" style="margin-top:12px">arXiv categories (comma-sep, optional)</div><input id="ncCats" class="fld" placeholder="e.g. q-bio.GN, cs.LG" autocomplete="off">
+      <div class="lab" style="margin-top:12px">arXiv search terms (comma-sep, optional)</div><input id="ncATerms" class="fld" placeholder="e.g. single cell, scRNA-seq" autocomplete="off">
+      <div class="lab" style="margin-top:12px">Europe PMC terms (comma-sep, optional)</div><input id="ncETerms" class="fld" placeholder="e.g. single-cell transcriptomics" autocomplete="off">
+      <div class="acts"><button onclick="submitCategory()">Create</button><button class="sec" onclick="closeDetail()">Cancel</button></div>
+      <div class="busy" id="ncMsg"></div>
+    </div></div>`;
+  document.getElementById("modal").classList.add("open");
+  const f=document.getElementById("ncName");if(f)f.focus();
+}
+function submitCategory(){
+  const name=document.getElementById("ncName").value.trim();
+  const msg=document.getElementById("ncMsg");
+  if(!name){msg.textContent="name is required";return;}
+  const split=s=>s.split(",").map(x=>x.trim()).filter(Boolean);
+  const body={name,class:document.getElementById("ncClass").value,
+    arxiv_cats:split(document.getElementById("ncCats").value),
+    arxiv_terms:split(document.getElementById("ncATerms").value),
+    epmc_terms:split(document.getElementById("ncETerms").value)};
+  msg.textContent="creating…";
+  fetch("/api/add_subject",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(r=>r.json()).then(d=>{if(d.ok){msg.textContent="created ✓";refreshData(()=>{closeDetail();render();});}
+      else msg.textContent="failed: "+(d.message||"");});
+}
 function shelf(title,items,opts={}){
   if(!items||!items.length)return opts.keep?`<section class="shelf"><h2>${esc(title)}</h2>
     <div class="empty">${esc(opts.empty||"Nothing here yet.")}</div></section>`:"";
@@ -663,13 +980,16 @@ function shelf(title,items,opts={}){
 function heroHTML(h){
   if(!h)return"";
   const sc=Object.entries(h.scores||{}).map(([k,v])=>`<span class="pip">${esc(k)} <b>${v}</b></span>`).join("");
-  return `<div class="hero">
+  // feature 8: the hero opens the SAME detail popup (notes, lineage, more-like-this) as any card.
+  const id=regCard({...h,_subj:h.subject||"",_cls:h.class||"",_corpus:false});
+  return `<div class="hero" onclick="openDetail('${id}')" style="cursor:pointer" title="Open details">
     <span class="tag">Today's recommendation · ${esc(h.class||"")}</span>
     <h1>${esc(h.title)}</h1>
     <div class="meta">${esc(h.authors_line||"")} ${h.subject?"· "+esc(h.subject):""} · ${esc(h.date||"")}</div>
     <div class="pitch">${esc(h.pitch||"")}</div>
     <div class="scores">${sc}</div>
-    ${h.url?`<a class="read" href="${esc(h.url)}" onclick="openPaper('${esc(h.url)}');return false;">Read it ↗</a>`:""}
+    ${h.url?`<a class="read" href="${esc(h.url)}" onclick="event.stopPropagation();openPaper('${esc(h.url)}');return false;">Read it ↗</a>`:""}
+    <span class="herohint">· or click anywhere for notes, lineage &amp; more</span>
   </div>`;
 }
 
@@ -696,6 +1016,7 @@ function render(){
   chips+=["method","bio"].map(c=>`<span class="chip ${FILTER.cls===c?'on':''}" onclick="setF('cls','${c}')">${c}</span>`).join("");
   chips+=["unread","reviewed","loved"].map(c=>`<span class="chip ${FILTER.status===c?'on':''}" onclick="setF('status','${c}')">${c}</span>`).join("");
   chips+=subs.map(s=>`<span class="chip ${FILTER.subject===s?'on':''}" onclick="setF('subject','${s}')">${esc(s)}</span>`).join("");
+  chips+=`<span class="chip add" onclick="addCategory()">＋ New category</span>`;
   document.getElementById("chips").innerHTML=chips;
 
   if(window.__search){h+=shelf(window.__search.label||("Search: "+(window.__search.query||"")),window.__search.results,{keep:true,empty:"No new papers found."});}
@@ -703,6 +1024,7 @@ function render(){
     h+=heroHTML(d.hero);
     h+=shelf("Picked for you",d.picked);
     h+=shelf("On your reading list",d.reading_list,{empty:"You're all caught up."});
+    h+=shelf("Reviewed",d.reviewed,{empty:"No reviews yet — write one from any paper's popup."});
     h+=`<section class="shelf"><h2>Fresh from frontier journals <span class="n" id="frn">loading…</span></h2>
         <div class="row" id="frontier"><div class="loading">fetching Cell / Nature / Science…</div></div></section>`;
   }
@@ -710,7 +1032,7 @@ function render(){
   for(const s of d.subjects){
     if(FILTER.subject && s.name!==FILTER.subject)continue;
     const items=s.papers.filter(p=>matches(p,s.name,s.class));
-    h+=shelf(s.name,items,{subject:s.name,cls:s.class});
+    h+=shelf(s.name,items,{subject:s.name,cls:s.class,corpus:true});
   }
   if(!h.trim())h=`<div class="empty">No papers match “${esc(FILTER.q)}”. Press Enter to search new literature.</div>`;
   m.innerHTML=h;
