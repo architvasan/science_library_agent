@@ -886,9 +886,18 @@ def move_paper(from_subject, to_subject, key):
     return moved
 
 
+def _name_to_terms(name):
+    """A search phrase from a CamelCase/alphanumeric subject name, e.g.
+    'IntrinsicallyDisorderedProteins' -> ['intrinsically disordered proteins']."""
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name or "")
+    phrase = " ".join(words).strip().lower()
+    return [phrase] if phrase else ([name.lower()] if name else [])
+
+
 def add_subject(name, cls="method", arxiv_cats=None, arxiv_terms=None, epmc_terms=None):
-    """Create a new subject in subjects.json + its corpus dir (feature 5).
-    Returns (ok, message)."""
+    """Create a new subject in subjects.json + its corpus dir (feature 5). New categories
+    AUTO-GROW: if no search terms are given, a phrase is derived from the name and added to
+    both sources so the daily job fetches for it too. Returns (ok, message)."""
     name = re.sub(r"[^A-Za-z0-9]", "", (name or "").strip())
     if not name:
         return False, "name must be alphanumeric"
@@ -897,11 +906,17 @@ def add_subject(name, cls="method", arxiv_cats=None, arxiv_terms=None, epmc_term
     subs = data.setdefault("subjects", {})
     if any(name.lower() == k.lower() for k in subs):       # case-insensitive: no near-dupes
         return False, "a subject with that name already exists"
+    arxiv_cats = list(arxiv_cats or [])
+    arxiv_terms = list(arxiv_terms or [])
+    epmc_terms = list(epmc_terms or [])
+    if not (arxiv_terms or epmc_terms):                    # auto-grow: derive from the name
+        derived = _name_to_terms(name)
+        arxiv_terms, epmc_terms = list(derived), list(derived)
     sources = {}
     if arxiv_cats or arxiv_terms:
-        sources["arxiv"] = {"cats": list(arxiv_cats or []), "terms": list(arxiv_terms or [])}
+        sources["arxiv"] = {"cats": arxiv_cats, "terms": arxiv_terms}
     if epmc_terms:
-        sources["europepmc"] = {"terms": list(epmc_terms)}
+        sources["europepmc"] = {"terms": epmc_terms}
     subs[name] = {"class": "bio" if cls == "bio" else "method", "sources": sources}
     tmp = SUBJECTS_PATH + ".tmp"
     with open(tmp, "w") as f:

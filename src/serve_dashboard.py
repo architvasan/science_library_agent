@@ -942,7 +942,7 @@ function refreshData(cb){fetch("/api/data").then(r=>r.json()).then(nd=>{DATA=nd;
 function addCategory(){
   document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2430,#11141a)">
     <div class="x" onclick="closeDetail()">×</div><div class="cls">New category</div>
-    <h2>Add a subject</h2><div class="meta">Add search terms to let the daily job grow it, or leave them blank for a manual bucket you fill by moving papers in.</div></div>
+    <h2>Add a subject</h2><div class="meta">Leave the search terms blank and they're auto-derived from the name, so the daily job grows this category too. Set your own for finer control.</div></div>
     <div class="bd">
       <div class="lab">Name (letters/numbers)</div><input id="ncName" class="fld" placeholder="e.g. SingleCellOmics" autocomplete="off">
       <div class="lab" style="margin-top:12px">Type</div>
