@@ -1,0 +1,9 @@
+# OPTIONAL UI dependencies — needed ONLY for the native desktop window and the
+# optional menu-bar app, NOT for the core agent or the scheduled daily job (those are
+# pure Python standard library and must stay that way).
+#
+# You normally don't install these by hand: scripts/build_mac_app.py creates an
+# isolated .venv-ui and installs them there. Listed here for reference / manual setup.
+
+pywebview>=5     # native desktop window (src/desktop_app.py) — uses Apple's WebKit on macOS
+rumps>=0.4       # optional menu-bar app (src/menubar_app.py); macOS only
