@@ -24,6 +24,12 @@ SERVE = os.path.join(SELF_DIR, "serve_dashboard.py")
 URL = f"http://127.0.0.1:{PORT}"
 LOG = os.path.join(SELF_DIR, "menubar_dashboard.log")
 
+# Optionally open paper links in a SPECIFIC browser (by macOS bundle id), leaving the
+# system default untouched — e.g. set PAPER_BROWSER_BUNDLE=com.brave.Browser to send
+# papers to Brave while everything else stays on your default browser. Empty = system
+# default. (Chrome = com.google.Chrome, Firefox = org.mozilla.firefox.) macOS only.
+PAPER_BROWSER_BUNDLE = os.environ.get("PAPER_BROWSER_BUNDLE", "")
+
 
 def _port_open(timeout=0.4):
     try:
@@ -51,13 +57,32 @@ def _ensure_server():
     return False
 
 
+def _open_url(url):
+    """Open http(s) paper links (in PAPER_BROWSER_BUNDLE if set, via macOS `open -b`),
+    and hand obsidian:// — and anything else — to the system default handler so a note
+    opens in Obsidian. Falls back to the default browser if the chosen browser or the
+    `open` command isn't available (e.g. non-macOS)."""
+    if not url:
+        return
+    if sys.platform == "darwin":
+        try:
+            if url.startswith(("http://", "https://")) and PAPER_BROWSER_BUNDLE:
+                subprocess.run(["open", "-b", PAPER_BROWSER_BUNDLE, url], check=True)
+            else:
+                subprocess.run(["open", url], check=True)   # obsidian:// + default browser
+            return
+        except Exception:  # noqa - fall through to the cross-platform default
+            pass
+    webbrowser.open(url)
+
+
 class Api:
-    """JS bridge: the page calls window.pywebview.api.open_external(url) so paper
-    links open in the user's real browser (WKWebView blocks window.open)."""
+    """JS bridge: the page calls window.pywebview.api.open_external(url) so paper links
+    and review notes open from the user's shell (WKWebView blocks window.open)."""
 
     def open_external(self, url):
-        if url and url.startswith(("http://", "https://")):
-            webbrowser.open(url)
+        if url and url.startswith(("http://", "https://", "obsidian://", "file://")):
+            _open_url(url)
         return True
 
 

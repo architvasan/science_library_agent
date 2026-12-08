@@ -140,11 +140,33 @@ the latest daily run and any review you just wrote — no rebuild step.
   the daily job, precise `AND` mode); **🎲 Random** draws a fresh random set across your
   subjects; **By title** does a typo-tolerant title lookup (Crossref + arXiv), so a
   misspelled title still finds the paper.
-- **Click any card for the detail panel** — full "why interesting" blurb, the **full
-  abstract** (scrollable), scores, and **Open paper / PDF** buttons.
+- **Click any card (or Today's recommendation) for the detail panel** — full "why
+  interesting" blurb, the **full abstract** (scrollable), scores, **Open paper / PDF**,
+  and the read-write actions below.
 - **"✨ Recommend another"**: asks the real agent for a fresh pick on demand (optional
   free-text steer like "something controversial in biophysics"); it's logged like a
   daily recommendation and becomes the hero. Each click invokes the Claude CLI.
+
+**Read-write actions (in each paper's popup)** — the catalog is where you work, not just
+look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
+
+- **📝 Notes** — create (if missing) and open the paper's review note. Obsidian users get
+  an `obsidian://` deep link (set `obsidian_vault_name` in `config.json`); otherwise the
+  note lives under `<library>/_daily/Reviews/` and opens in your default `.md` app. The
+  popup also shows the **review you've written**, and a **Reviewed** shelf lists engaged
+  papers.
+- **✨ More like this** — asks the real agent for a paper similar to this one and records
+  a **lineage** (parent → child) shown in the popup; a free **Related in your library**
+  list sits alongside it.
+- **➕ Add to library** — file a searched/looked-up paper into a subject; a fast local
+  classifier **suggests the category** (pre-selected, override in the dropdown).
+- **🗂 Move…** — reorganize a library paper into a different subject (never deletes).
+- **＋ New category** (chip row) — create a subject; add search terms to let the daily job
+  grow it, or leave them blank for a manual bucket.
+
+These write to your library/`subjects.json`/review folder locally; the unattended daily
+job never uses them. Open paper links in a specific browser (leaving your system default
+alone) by setting `PAPER_BROWSER_BUNDLE`, e.g. `com.brave.Browser`, for the desktop app.
 
 ### Native desktop app (macOS, optional)
 Prefer a real app window over a browser tab? Build **PaperAgent.app** — the same
@@ -163,8 +185,9 @@ compact **menu-bar** variant (`src/menubar_app.py`, needs `rumps`;
 `build_mac_app.py --with-menubar`) is also available. Linux/other platforms keep the
 browser dashboard above.
 
-Design decisions are in [docs/adr/0001-local-web-app-over-static.md](docs/adr/0001-local-web-app-over-static.md)
-and [docs/adr/0002-native-desktop-window.md](docs/adr/0002-native-desktop-window.md);
+Design decisions are in [docs/adr/0001-local-web-app-over-static.md](docs/adr/0001-local-web-app-over-static.md),
+[docs/adr/0002-native-desktop-window.md](docs/adr/0002-native-desktop-window.md), and
+[docs/adr/0003-read-write-dashboard.md](docs/adr/0003-read-write-dashboard.md);
 vocabulary in [GLOSSARY.md](GLOSSARY.md).
 
 ## Layout
