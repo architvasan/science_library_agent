@@ -151,8 +151,12 @@ def build_payload():
     reading_list.sort(key=lambda r: r.get("date", ""))     # oldest unreviewed first
 
     n_reviewed = sum(1 for v in revs.values() if v.get("reviewed"))
+    dives = list(reversed(state.get("dives", [])))         # newest first (phone-a-paper reports)
+    focus = (state.get("focus_dive") or {}).get("id")      # a just-finished dive to jump to
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "dives": dives,
+        "focus_dive": focus,
         "hero": hero,
         "picked": picked,
         "reading_list": reading_list,
@@ -609,6 +613,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": bool(moved), "to": b.get("to", "")})
             elif u.path == "/api/add_to_library":              # feature 7
                 self._send(200, add_to_library(self._json_body()))
+            elif u.path == "/api/clear_focus":                 # dive jumped-to once; forget it
+                st = P.load_state()
+                st.pop("focus_dive", None)
+                P.save_state(st)
+                self._send(200, {"ok": True})
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa
@@ -727,6 +736,32 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 #refreshBtn .ico{display:inline-block}
 #refreshBtn.busy .ico{animation:spin .6s linear infinite}
 #refreshBtn.busy{opacity:.6}
+.tabs{flex-basis:100%;display:flex;gap:2px;margin:10px -32px -14px;padding:0 32px;border-top:1px solid var(--line)}
+.tab{background:none;border:0;color:var(--mut);padding:11px 18px;font-weight:700;font-size:14px;
+  cursor:pointer;border-bottom:2px solid transparent}
+.tab:hover{color:var(--fg)}
+.tab.on{color:var(--fg);border-bottom-color:var(--accent)}
+.tab .tn{color:var(--mut);font-weight:500;font-size:12px}
+.divelist{display:flex;flex-direction:column;gap:12px;padding:22px 0 60px}
+.divecard{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:15px 20px;cursor:pointer}
+.divecard:hover{border-color:#3a4252}
+.divecard h3{margin:0 0 3px;font-size:17px}
+.divecard .dmeta{color:var(--mut);font-size:12px}
+.divecard .dprev{color:var(--mut);font-size:13px;margin-top:7px}
+.divereport{padding:18px 0 80px;max-width:900px}
+.divereport .rtop{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+.divereport h2{margin:0;font-size:22px}
+.divereport .task{color:var(--mut);font-size:13px;margin:8px 0 2px}
+.dsec{margin-top:22px;font-weight:800;font-size:13px;letter-spacing:.4px;color:var(--mut);text-transform:uppercase}
+.dpaper{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.dpaper .pt{font-weight:600;cursor:pointer}
+.dpaper .pt:hover{color:var(--accent)}
+.dpaper .pmeta{color:var(--mut);font-size:12px;margin-top:2px}
+.dpaper .pw{font-size:13px;margin-top:6px;line-height:1.5}
+.dplan{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 18px 12px 38px;margin-top:10px}
+.dplan li{margin:7px 0;line-height:1.5}
+.bk{background:var(--bg2);border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:6px 12px;cursor:pointer;font-weight:600}
+.bk:hover{border-color:#3a4252}
 </style></head>
 <body>
 <header>
@@ -739,6 +774,10 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
     <button type="button" class="alt" id="refreshBtn" onclick="doRefresh()" title="Reload your library — pick up papers added by the daily job or /phone-a-paper (no relaunch)"><span class="ico">⟳</span> Refresh</button>
   </form>
   <div class="stat" id="stat"></div>
+  <div class="tabs" id="tabs">
+    <button class="tab on" data-tab="library" onclick="setTab('library')">Library</button>
+    <button class="tab" data-tab="dives" onclick="setTab('dives')">📞 Dives <span class="tn" id="tabDiveN"></span></button>
+  </div>
 </header>
 <div class="chips" id="chips"></div>
 <div class="recbar">
@@ -1020,8 +1059,58 @@ function matches(p,subj,cls){
 function hl(s){if(!FILTER.q)return esc(s);const q=FILTER.q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   return esc(s).replace(new RegExp("("+q+")","ig"),"<mark>$1</mark>");}
 
+// ---- Tabs: Library | Dives (phone-a-paper reports) ----
+let TAB="library", DIVE=null;
+function syncTabBar(){
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.tab===TAB));
+  const chips=document.getElementById("chips"), rb=document.querySelector(".recbar");
+  if(chips)chips.style.display=TAB==="library"?"":"none";
+  if(rb)rb.style.display=TAB==="library"?"":"none";
+  const n=document.getElementById("tabDiveN");
+  if(n)n.textContent=(DATA&&DATA.dives&&DATA.dives.length)?("· "+DATA.dives.length):"";
+}
+function setTab(t){TAB=t;if(t!=="dives")DIVE=null;render();window.scrollTo(0,0);}
+function openDive(id){DIVE=id;TAB="dives";render();window.scrollTo(0,0);}
+function backToDives(){DIVE=null;render();window.scrollTo(0,0);}
+function diveToCategory(cat){DIVE=null;setTab("library");setF("subject",cat);}
+function renderDives(){
+  const m=document.getElementById("main"), dives=(DATA.dives||[]);
+  if(DIVE){const d=dives.find(x=>x.id===DIVE);m.innerHTML=d?diveReport(d):`<div class="empty">That dive is no longer here.</div>`;return;}
+  if(!dives.length){m.innerHTML=`<div class="empty">No dives yet. Run <b>/phone-a-paper &lt;concept&gt;</b> — the literature it finds, why each paper helps, and the plan it drew up all land here.</div>`;return;}
+  m.innerHTML=`<div class="divelist">`+dives.map(diveCard).join("")+`</div>`;
+}
+function diveCard(d){
+  const n=(d.papers||[]).length, when=(d.created_at||"").replace("T"," ").slice(0,16);
+  const prev=(d.plan&&d.plan.length)?esc(d.plan[0]):esc((d.papers&&d.papers[0]&&d.papers[0].why)||"");
+  return `<div class="divecard" onclick="openDive('${d.id}')">
+    <h3>${esc(d.concept||"(untitled dive)")}</h3>
+    <div class="dmeta">${when} · ${n} paper${n===1?"":"s"} · ${esc(d.category||"—")}${d.category_created?" (new)":""}</div>
+    ${prev?`<div class="dprev">▸ ${prev}</div>`:""}</div>`;
+}
+function diveReport(d){
+  const when=(d.created_at||"").replace("T"," ").slice(0,16);
+  let h=`<div class="divereport">
+    <div class="rtop"><button class="bk" onclick="backToDives()">← All dives</button>
+    <h2>${esc(d.concept||"(untitled dive)")}</h2></div>
+    <div class="dmeta">${when} · filed into <b style="cursor:pointer;color:var(--accent)" onclick="diveToCategory('${esc(d.category||"")}')">${esc(d.category||"—")}</b>${d.category_created?" (new category)":""}</div>`;
+  if(d.task)h+=`<div class="task">Task: ${esc(d.task)}</div>`;
+  h+=`<div class="dsec">Papers found &amp; why they help</div>`;
+  (d.papers||[]).forEach(p=>{
+    const u=esc(p.url||""), meta=[p.year,p.source].filter(Boolean).join(" · ");
+    h+=`<div class="dpaper">
+      <div class="pt" ${u?`onclick="openPaper('${u}')"`:""}>${esc(p.title||"")}${u?" ↗":""}</div>
+      ${meta?`<div class="pmeta">${esc(meta)}</div>`:""}
+      ${p.why?`<div class="pw">${esc(p.why)}</div>`:""}</div>`;
+  });
+  if(d.plan&&d.plan.length)
+    h+=`<div class="dsec">Plan — next steps from these papers</div><ol class="dplan">`+
+       d.plan.map(s=>`<li>${esc(s)}</li>`).join("")+`</ol>`;
+  return h+`</div>`;
+}
 function render(){
   CARD_REG={};CARD_SEQ=0;                       // fresh card registry for this render
+  syncTabBar();
+  if(TAB==="dives"){renderDives();return;}
   const d=DATA; const m=document.getElementById("main"); let h="";
   // chips
   const subs=d.subjects.map(s=>s.name);
@@ -1137,6 +1226,9 @@ fetch("/api/data").then(r=>r.json()).then(d=>{
     `Paper Agent dashboard · ${d.stats.recommendations} recommendations to date · ${d.stats.daily_runs} daily runs · reviews live from Obsidian · localhost only`;
   render();
   runMode();   // honor a ?mode=… deep link from the menu-bar app
+  // Jump straight to a dive /phone-a-paper just finished, then forget it so a later
+  // relaunch opens normally.
+  if(d.focus_dive){openDive(d.focus_dive);fetch("/api/clear_focus",{method:"POST"}).catch(()=>{});}
 }).catch(e=>{document.getElementById("main").innerHTML=`<div class="empty">Failed to load: ${e}</div>`;});
 
 // Pick up outside changes when you come back to the window (no polling, no relaunch).

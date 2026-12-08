@@ -196,10 +196,10 @@ A Claude Code skill (`skills/phone-a-paper/`) that turns a concept you're workin
 **real, filed literature**. Given a concept — a target, method, or claim — Claude dives the
 local library *and* the live web (arXiv + Europe PMC + Crossref), curates the papers that
 genuinely bear on it, files them into the corpus under a fitting category (creating one, with
-auto-grown search terms, if none fits), optionally opens the dashboard to show them, and
-reports each paper with *why it helps*. The network pulls and corpus writes are done by a
-pure-stdlib engine, `src/literature_dive.py`, reusing the same fetch/add layer as the daily
-job and the dashboard (one code path, no reimplementation):
+auto-grown search terms, if none fits), records a **dive report**, and opens the dashboard to it.
+The network pulls and corpus writes are done by a pure-stdlib engine, `src/literature_dive.py`,
+reusing the same fetch/add layer as the daily job and the dashboard (one code path, no
+reimplementation):
 
 ```bash
 # pull candidates for a concept (arXiv + Europe PMC, precise AND-match + local corpus matches)
@@ -208,10 +208,14 @@ python3 src/literature_dive.py search --concept "allosteric kinase modulation" -
 python3 src/literature_dive.py lookup --title "Highly accurate protein structure prediction …"
 # file the chosen candidates into a category (create it if missing)
 python3 src/literature_dive.py add --from /tmp/lit.json --idx 0,2,5 --category NewTopic --create
+# record a dive report (papers + why-each-helps + the plan) for the dashboard's Dives tab
+python3 src/literature_dive.py report --from /tmp/dive.json
 ```
 
 Claude curates between `search` and `add`; the engine never fabricates, dedups via the seen
-index, and only ever appends. See `skills/phone-a-paper/SKILL.md` for install + usage.
+index, and only ever appends. The **Dives** tab in the dashboard keeps every dive report — the
+papers, *why each helps the task*, and the *plan* Claude drew up from them — and the app jumps
+straight to a just-finished dive on launch. See `skills/phone-a-paper/SKILL.md` for install + usage.
 
 ## Layout
 ```

@@ -201,6 +201,41 @@ def do_add(args):
     return 0
 
 
+def do_report(args):
+    """Record a dive report (concept, task, the filed papers + why each helps, and the plan)
+    so the dashboard's Dives tab can show it. Sets a focus marker so the app, on its next
+    launch, jumps straight to this dive."""
+    try:
+        with open(args.src) as f:
+            dv = json.load(f)
+    except Exception as e:  # noqa
+        print(json.dumps({"ok": False, "error": f"cannot read --from file: {e!r}"}))
+        return 2
+    from datetime import datetime
+    st = P.load_state()
+    dives = st.setdefault("dives", [])
+    did = "dive-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+    rec = {
+        "id": did,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "concept": dv.get("concept", ""),
+        "task": dv.get("task", ""),
+        "category": dv.get("category", ""),
+        "category_created": bool(dv.get("category_created")),
+        "papers": [{"title": p.get("title", ""), "why": p.get("why", ""),
+                    "url": p.get("url", ""), "doi": p.get("doi"),
+                    "year": p.get("year"), "source": p.get("source")}
+                   for p in dv.get("papers", [])],
+        "plan": [s for s in dv.get("plan", []) if s],
+    }
+    dives.append(rec)
+    st["focus_dive"] = {"id": did, "at": rec["created_at"]}
+    P.save_state(st)
+    print(json.dumps({"ok": True, "id": did, "papers": len(rec["papers"]),
+                      "plan_steps": len(rec["plan"]), "dives_total": len(dives)}))
+    return 0
+
+
 # --------------------------------------------------------------------------- output
 def _emit(payload, out):
     if out:
@@ -249,6 +284,11 @@ def main():
     a.add_argument("--class", dest="cls", default="method", choices=["method", "bio"],
                    help="class for a newly created category")
     a.set_defaults(fn=do_add)
+
+    r = sub.add_parser("report", help="record a dive report for the dashboard's Dives tab")
+    r.add_argument("--from", dest="src", required=True,
+                   help="a dive JSON: {concept, task, category, category_created, papers:[{title,why,url,doi,year,source}], plan:[...]}")
+    r.set_defaults(fn=do_report)
 
     args = ap.parse_args()
     sys.exit(args.fn(args))
