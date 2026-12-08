@@ -188,6 +188,24 @@ def _match(r, sig):
     return sum(hit(t, text) for t in sig), sum(hit(t, title) for t in sig)
 
 
+def _safe(fn, *a, **k):
+    """Call an upstream fetcher, swallowing network errors into an empty list so one
+    dead source never 500s the dashboard."""
+    try:
+        return fn(*a, **k)
+    except Exception:  # noqa
+        return []
+
+
+def _bounded(fut, timeout=35):
+    """Result of a future, or [] if it didn't finish in time (a slow/throttled source
+    returns nothing rather than hanging the request)."""
+    try:
+        return fut.result(timeout=timeout)
+    except Exception:  # noqa  (TimeoutError -> partial results)
+        return []
+
+
 def _all_arxiv_cats():
     cats = set()
     for cfg in P.load_subjects().values():
@@ -201,18 +219,6 @@ def literature_search(phrase):
     if not phrase:
         return {"query": "", "results": []}
     terms = _tokens(phrase) or [phrase]
-
-    def _safe(fn, *a, **k):
-        try:
-            return fn(*a, **k)
-        except Exception:  # noqa
-            return []
-
-    def _bounded(fut, timeout=35):
-        try:
-            return fut.result(timeout=timeout)
-        except Exception:  # noqa  (TimeoutError -> a slow/throttled source returns nothing)
-            return []
 
     # arXiv and Europe PMC in parallel (same daily-finder functions, just not serial).
     # Each is bounded so one slow/throttled source can't hang the search box; whatever
@@ -254,7 +260,140 @@ def literature_search(phrase):
     for r in kept:
         r.pop("_nt", None)
         r.pop("_ntitle", None)
-    return {"query": phrase, "results": kept[:24]}
+    return {"query": phrase, "label": "Search: " + phrase, "results": kept[:24]}
+
+
+# -------------------------------------------------------------- random fresh pull
+def random_papers(cats_sel=None, n=15):
+    """A random set of NEW (not-yet-seen) papers, pulled fresh from the same sources
+    as the daily finder. `cats_sel` restricts to those subjects; None = all subjects.
+
+    Kept to at most two upstream calls (one arXiv over the union of selected
+    categories, one Europe PMC over a sample of the bio terms) so it stays fast and
+    polite regardless of how many subjects are selected; the result is shuffled."""
+    import random
+    subjects = P.load_subjects()
+    sel = ({k: v for k, v in subjects.items() if k in cats_sel}
+           if cats_sel else subjects)
+    if not sel:                                   # unknown category names -> fall back to all
+        sel = subjects
+    arxiv_cats, arxiv_terms, epmc_terms = set(), [], []
+    for cfg in sel.values():
+        src = cfg.get("sources", {})
+        ax = src.get("arxiv", {})
+        for c in ax.get("cats", []):
+            arxiv_cats.add(c)
+        arxiv_terms += ax.get("terms", [])
+        epmc_terms += src.get("europepmc", {}).get("terms", [])
+    random.shuffle(arxiv_terms)
+    random.shuffle(epmc_terms)
+    at, et = arxiv_terms[:12], epmc_terms[:12]    # a random slice of the vocab each call
+
+    ex = cf.ThreadPoolExecutor(max_workers=2)
+    fa = ex.submit(_safe, P.fetch_arxiv, sorted(arxiv_cats), at, 40, 3.0, "or") if at else None
+    fp = ex.submit(_safe, P.fetch_europepmc, et, 40, 2023, 1.0, "or") if et else None
+    ax_res = _bounded(fa) if fa else []
+    pm_res = _bounded(fp) if fp else []
+    ex.shutdown(wait=False, cancel_futures=True)
+
+    seen = P.load_state().get("seen", {})
+    pool, got = [], set()
+    for r in (ax_res + pm_res):
+        if not r.get("abstract"):
+            continue
+        k = P.norm_key(r)
+        if k in seen or k in got:                 # exclude what you've already got / been shown
+            continue
+        got.add(k)
+        r["hook"] = P.hook_for(r)
+        r["in_corpus"] = False
+        pool.append(r)
+    random.shuffle(pool)
+    scope = ", ".join(sorted(cats_sel)) if cats_sel else "all categories"
+    return {"label": "🎲 Random fresh papers · " + scope, "results": pool[:n]}
+
+
+# ------------------------------------------------------------- fuzzy title lookup
+_JATS = re.compile(r"<[^>]+>")
+
+
+def _crossref_by_title(q, rows=20):
+    """Typo-tolerant TITLE search via Crossref (indexes journals + arXiv/bioRxiv
+    DOIs). query.title (not query.bibliographic) is what actually ranks the paper
+    you named first. Returns records in the dashboard's shape."""
+    params = urllib.parse.urlencode({
+        "query.title": q, "rows": rows,
+        "select": "title,author,issued,DOI,URL,abstract,container-title"})
+    data = P._get("https://api.crossref.org/works?" + params)
+    j = json.loads(data)
+    out = []
+    for it in j.get("message", {}).get("items", []):
+        title = P._clean(" ".join(it.get("title") or []))
+        if not title:
+            continue
+        auth = [" ".join(x for x in (a.get("given"), a.get("family")) if x)
+                for a in (it.get("author") or [])]
+        dp = (it.get("issued") or {}).get("date-parts") or [[]]
+        year = dp[0][0] if dp and dp[0] else None
+        doi = it.get("DOI")
+        url = it.get("URL") or (f"https://doi.org/{doi}" if doi else "")
+        abstract = P._clean(_JATS.sub(" ", it.get("abstract") or ""))
+        out.append({
+            "id": "doi:" + (doi or title[:24]),
+            "title": title, "abstract": abstract, "authors": auth[:12],
+            "year": year, "date": str(year or ""), "source": "crossref",
+            "url": url, "doi": doi,
+            "container": P._clean(" ".join(it.get("container-title") or [])),
+        })
+    return out
+
+
+def title_lookup(q):
+    """Resolve a (possibly misspelled) title to real papers. Crossref does the
+    typo-tolerant retrieval; difflib re-ranks by closeness to what you typed; arXiv
+    backfills if Crossref is thin. Each hit is flagged if already in your library."""
+    import difflib
+    q = (q or "").strip()[:200]
+    if not q:
+        return {"label": "", "results": []}
+    seen = P.load_state().get("seen", {})
+
+    def ratio(r):
+        return difflib.SequenceMatcher(None, q.lower(), (r.get("title") or "").lower()).ratio()
+
+    def annotate(r):
+        r["in_corpus"] = P.norm_key(r) in seen
+        r["hook"] = P.hook_for(r)
+        r["_score"] = round(ratio(r), 3)
+
+    res = _safe(_crossref_by_title, q, 20)
+    for r in res:
+        annotate(r)
+    if len({_norm(r.get("title")) for r in res}) < 3:   # thin -> add an arXiv pass
+        ax = _safe(P.fetch_arxiv, _all_arxiv_cats(), _tokens(q), 10, 3.0, "or")
+        for r in ax:
+            annotate(r)
+        res += ax
+    # Dedup by normalized TITLE, not DOI: Crossref returns the same paper under many
+    # DOIs (preprint, versions, reprints) and norm_key keys on DOI, so title-dedup is
+    # what actually collapses them. Keep the closest-titled copy, preferring one that
+    # carries an abstract then a link.
+    best = {}
+    for r in res:
+        k = _norm(r.get("title"))
+        if not k:
+            continue
+        cur = best.get(k)
+        better = (cur is None or r["_score"] > cur["_score"]
+                  or (r["_score"] == cur["_score"]
+                      and (bool(r.get("abstract")), bool(r.get("url")))
+                      > (bool(cur.get("abstract")), bool(cur.get("url")))))
+        if better:
+            best[k] = r
+    out = sorted(best.values(), key=lambda r: r["_score"], reverse=True)
+    for r in out:
+        r.pop("_score", None)
+    return {"label": "📄 Best matches for: " + q, "results": out[:8]}
 
 
 # ------------------------------------------------------------------ http handler
@@ -285,6 +424,19 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/literature":
                 q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
                 self._send(200, literature_search(q))
+            elif u.path == "/api/random":
+                qs = urllib.parse.parse_qs(u.query)
+                cats = [c for c in (qs.get("cats", [""])[0].split(",")) if c.strip()]
+                try:
+                    n = max(1, min(40, int(qs.get("n", ["15"])[0])))
+                except ValueError:
+                    n = 15
+                self._send(200, random_papers(cats or None, n))
+            elif u.path == "/api/title":
+                q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
+                self._send(200, title_lookup(q))
+            elif u.path == "/api/subjects":
+                self._send(200, {"subjects": sorted(P.load_subjects().keys())})
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa  — never let the dev server 500 silently
@@ -321,7 +473,9 @@ header{position:sticky;top:0;z-index:40;background:rgba(11,13,16,.92);backdrop-f
 .search{flex:1;min-width:220px;display:flex;gap:8px}
 .search input{flex:1;background:var(--bg2);border:1px solid var(--line);border-radius:8px;color:var(--fg);
   padding:9px 13px;font-size:14px}
-.search button{background:var(--accent);border:0;color:#fff;border-radius:8px;padding:0 15px;font-weight:600;cursor:pointer}
+.search button{background:var(--accent);border:0;color:#fff;border-radius:8px;padding:0 15px;font-weight:600;cursor:pointer;white-space:nowrap}
+.search button.alt{background:var(--bg2);border:1px solid var(--line);color:var(--fg)}
+.search button.alt:hover{border-color:#3a4252}
 .stat{color:var(--mut);font-size:12px}
 .chips{padding:12px 32px 0;display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--bg2);border:1px solid var(--line);color:var(--mut);border-radius:999px;
@@ -370,13 +524,39 @@ main{padding:8px 0 80px}
 .loading{color:var(--mut);padding:6px 32px;font-size:13px}
 footer{color:var(--mut);font-size:12px;padding:30px 32px;border-top:1px solid var(--line);margin-top:40px}
 mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
+/* detail panel */
+.modal{position:fixed;inset:0;z-index:100;display:none;align-items:flex-start;justify-content:center;
+  background:rgba(0,0,0,.62);backdrop-filter:blur(3px);padding:5vh 16px;overflow:auto}
+.modal.open{display:flex}
+.sheet{background:var(--card);border:1px solid var(--line);border-radius:16px;max-width:780px;width:100%;
+  box-shadow:0 20px 60px rgba(0,0,0,.5);overflow:hidden}
+.sheet .top{padding:22px 26px;position:relative}
+.sheet .cls{font-size:10.5px;font-weight:700;letter-spacing:1px;text-transform:uppercase;opacity:.9;color:#fff}
+.sheet h2{margin:8px 0 6px;font-size:22px;line-height:1.28;color:#fff;max-width:60ch}
+.sheet .meta{color:#e8edf3;font-size:13px;opacity:.95}
+.sheet .x{position:absolute;top:14px;right:16px;font-size:22px;line-height:1;color:#fff;opacity:.85;
+  cursor:pointer;background:rgba(0,0,0,.25);border-radius:50%;width:30px;height:30px;display:flex;align-items:center;justify-content:center}
+.sheet .x:hover{opacity:1}
+.sheet .bd{padding:20px 26px 24px}
+.sheet .lab{font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--mut);margin:0 0 6px}
+.sheet .blurb{font-size:15px;color:#e7ecf2;margin:0 0 18px;line-height:1.55}
+.sheet .abs{font-size:14px;color:#cfd6df;line-height:1.6;max-height:38vh;overflow:auto;
+  background:#12151b;border:1px solid var(--line);border-radius:10px;padding:14px 16px;white-space:pre-wrap}
+.sheet .none{color:var(--mut);font-size:13.5px;font-style:italic}
+.sheet .acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.sheet .acts a,.sheet .acts button{background:var(--fg);color:#0b0d10;font-weight:700;border:0;border-radius:8px;
+  padding:9px 16px;cursor:pointer;font-size:13.5px}
+.sheet .acts .sec{background:var(--bg2);color:var(--fg);border:1px solid var(--line);font-weight:600}
+.sheet .scores{margin-top:14px;display:flex;gap:7px;flex-wrap:wrap}
 </style></head>
 <body>
 <header>
   <div class="brand">Paper<b>·</b>Agent</div>
   <form class="search" onsubmit="return doSearch(event)">
-    <input id="q" placeholder="Filter your library… (press Enter to search new papers)" autocomplete="off">
+    <input id="q" placeholder="Filter your library… (Enter = search new by topic)" autocomplete="off">
     <button type="submit">Search new ↗</button>
+    <button type="button" class="alt" onclick="doTitle()" title="Find a paper by title (typos OK)">By title</button>
+    <button type="button" class="alt" onclick="doRandom()" title="A random fresh set across all your subjects">🎲 Random</button>
   </form>
   <div class="stat" id="stat"></div>
 </header>
@@ -389,11 +569,24 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 </div>
 <main id="main"><div class="loading">Loading your library…</div></main>
 <footer id="foot"></footer>
+<div class="modal" id="modal" onclick="if(event.target===this)closeDetail()"></div>
 
 <script>
 let DATA=null, FILTER={q:"",subject:null,cls:null,status:null};
 
-const esc=s=>(s||"").replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const esc=s=>(""+(s==null?"":s)).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+// Open a paper's page. In the native PaperAgent.app window (WKWebView) window.open is
+// a no-op, so hand the URL to the Python bridge, which opens your default browser.
+// In an ordinary browser there's no bridge, so fall back to a normal new tab.
+function openPaper(url){
+  if(!url||url==="#")return;
+  try{
+    if(window.pywebview&&window.pywebview.api&&window.pywebview.api.open_external){
+      window.pywebview.api.open_external(url);return;
+    }
+  }catch(e){}
+  window.open(url,"_blank");
+}
 function hue(s){let h=0;for(const c of (s||""))h=(h*31+c.charCodeAt(0))%360;return h;}
 function cover(cls,subj,title){
   const h=hue(subj); const g=`linear-gradient(145deg,hsl(${h} 48% 26%),hsl(${(h+40)%360} 55% 15%))`;
@@ -406,12 +599,18 @@ function badge(rv){if(!rv)return"";const v=(rv.verdict||"").toLowerCase();const 
   let e=BADGE[v]||BADGE[s]||(rv.reviewed?"✓":"");return e?`<span class="badge" title="${esc(v||s)}">${e}</span>`:"";}
 function authStr(a){if(!a||!a.length)return"";return a.slice(0,3).join(", ")+(a.length>3?" +"+(a.length-3):"");}
 
+// Registry so a card's full record is reachable by the detail panel. Rebuilt each
+// render() so it never grows unbounded.
+let CARD_REG={}, CARD_SEQ=0;
+function regCard(p){const id="c"+(CARD_SEQ++);CARD_REG[id]=p;return id;}
+
 function card(p,opts={}){
   const subj=p.subject||opts.subject||"", cls=p.class||opts.cls||"";
   const rv=p.review||null;
   const hook=p.pitch||p.hook||"";
   const inc=p.in_corpus?`<span class="src">● in library</span>`:"";
-  return `<div class="card" onclick="window.open('${esc(p.url||'#')}','_blank')">
+  const id=regCard({...p,_subj:subj,_cls:cls});
+  return `<div class="card" onclick="openDetail('${id}')">
     ${cover(cls,subj,p.title)}${badge(rv)}
     <div class="body">
       <div class="auth">${esc(authStr(p.authors))}${p.year?" · "+p.year:""}</div>
@@ -419,6 +618,42 @@ function card(p,opts={}){
       <div class="src">${esc(p.source||"")} ${inc}</div>
     </div></div>`;
 }
+
+// Detail panel: full blurb + full abstract + link out. Opened by clicking any card.
+function openDetail(id){
+  const p=CARD_REG[id]; if(!p)return;
+  const subj=p.subject||p._subj||"", cls=p.class||p._cls||"";
+  const h=hue(subj); const g=`linear-gradient(135deg,hsl(${h} 48% 26%),hsl(${(h+40)%360} 55% 15%))`;
+  const blurb=p.pitch||p.hook||"";
+  const abs=p.abstract||"";
+  const rv=p.review||null; const bg=badge(rv);
+  const meta=[authStr(p.authors),p.year,subj,p.source].filter(Boolean).map(esc).join(" · ");
+  const sc=Object.entries(p.scores||{}).map(([k,v])=>`<span class="pip">${esc(k)} <b>${v}</b></span>`).join("");
+  let pdf="";
+  if((p.url||"").includes("arxiv.org/abs/"))pdf=p.url.replace("/abs/","/pdf/");
+  const acts=[
+    p.url?`<a href="#" onclick="openPaper('${esc(p.url)}');return false;">Open paper ↗</a>`:"",
+    pdf?`<a href="#" class="sec" onclick="openPaper('${esc(pdf)}');return false;">PDF ↗</a>`:"",
+    `<button class="sec" onclick="closeDetail()">Close</button>`,
+  ].filter(Boolean).join("");
+  document.getElementById("modal").innerHTML=`<div class="sheet">
+    <div class="top" style="background:${g}">
+      <div class="x" onclick="closeDetail()" title="Close">×</div>
+      <div class="cls">${esc(cls)}${subj?" · "+esc(subj):""}</div>
+      <h2>${esc(p.title)} ${bg}</h2>
+      <div class="meta">${meta||""}</div>
+      ${sc?`<div class="scores">${sc}</div>`:""}
+    </div>
+    <div class="bd">
+      ${blurb?`<div class="lab">Why it's interesting</div><div class="blurb">${esc(blurb)}</div>`:""}
+      <div class="lab">Abstract</div>
+      ${abs?`<div class="abs">${esc(abs)}</div>`:`<div class="none">No abstract stored for this entry — open the paper to read it.</div>`}
+      <div class="acts">${acts}</div>
+    </div></div>`;
+  document.getElementById("modal").classList.add("open");
+}
+function closeDetail(){const m=document.getElementById("modal");m.classList.remove("open");m.innerHTML="";}
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDetail();});
 function shelf(title,items,opts={}){
   if(!items||!items.length)return opts.keep?`<section class="shelf"><h2>${esc(title)}</h2>
     <div class="empty">${esc(opts.empty||"Nothing here yet.")}</div></section>`:"";
@@ -434,7 +669,7 @@ function heroHTML(h){
     <div class="meta">${esc(h.authors_line||"")} ${h.subject?"· "+esc(h.subject):""} · ${esc(h.date||"")}</div>
     <div class="pitch">${esc(h.pitch||"")}</div>
     <div class="scores">${sc}</div>
-    ${h.url?`<a class="read" href="${esc(h.url)}" target="_blank">Read it ↗</a>`:""}
+    ${h.url?`<a class="read" href="${esc(h.url)}" onclick="openPaper('${esc(h.url)}');return false;">Read it ↗</a>`:""}
   </div>`;
 }
 
@@ -453,6 +688,7 @@ function hl(s){if(!FILTER.q)return esc(s);const q=FILTER.q.replace(/[.*+?^${}()|
   return esc(s).replace(new RegExp("("+q+")","ig"),"<mark>$1</mark>");}
 
 function render(){
+  CARD_REG={};CARD_SEQ=0;                       // fresh card registry for this render
   const d=DATA; const m=document.getElementById("main"); let h="";
   // chips
   const subs=d.subjects.map(s=>s.name);
@@ -462,7 +698,7 @@ function render(){
   chips+=subs.map(s=>`<span class="chip ${FILTER.subject===s?'on':''}" onclick="setF('subject','${s}')">${esc(s)}</span>`).join("");
   document.getElementById("chips").innerHTML=chips;
 
-  if(window.__search){h+=shelf("Search: "+window.__search.query,window.__search.results,{keep:true,empty:"No new papers found."});}
+  if(window.__search){h+=shelf(window.__search.label||("Search: "+(window.__search.query||"")),window.__search.results,{keep:true,empty:"No new papers found."});}
   if(!FILTER.q && !FILTER.cls && !FILTER.status && !FILTER.subject){
     h+=heroHTML(d.hero);
     h+=shelf("Picked for you",d.picked);
@@ -492,14 +728,44 @@ function loadFrontier(){
 function setF(k,v){FILTER[k]=FILTER[k]===v?null:v;document.getElementById("q").value="";FILTER.q="";render();}
 function clearF(){FILTER={q:"",subject:null,cls:null,status:null};document.getElementById("q").value="";render();}
 function doSearch(e){e.preventDefault();const q=document.getElementById("q").value.trim();if(!q)return false;
+  doSearchQ(q);return false;}
+// Fetch any results-shelf endpoint and show it at the top (shared by search / random / title / topic).
+function showResults(url,loading){
   const el=document.getElementById("main");
-  window.__search={query:q,results:[]};
-  fetch("/api/literature?q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{
-    window.__search=d;FILTER={q:"",subject:null,cls:null,status:null};render();
-    window.scrollTo(0,0);
-  });
-  el.insertAdjacentHTML("afterbegin",`<div class="loading">Live search of arXiv + Europe PMC for “${esc(q)}” (same finder the daily agent uses — can take up to a minute)…</div>`);
-  return false;}
+  window.__search={label:"…",results:[]};
+  el.insertAdjacentHTML("afterbegin",`<div class="loading">${loading}</div>`);
+  fetch(url).then(r=>r.json()).then(d=>{
+    window.__search={label:d.label,query:d.query,results:d.results||[]};
+    FILTER={q:"",subject:null,cls:null,status:null};render();window.scrollTo(0,0);
+  }).catch(e=>{const m=document.getElementById("main");m.innerHTML=`<div class="empty">Request failed: ${esc(""+e)}</div>`;});
+}
+function doSearchQ(q){
+  document.getElementById("q").value=q;
+  showResults("/api/literature?q="+encodeURIComponent(q),
+    `Live search of arXiv + Europe PMC for “${esc(q)}” (same finder the daily agent uses — can take up to a minute)…`);
+}
+function doRandom(){
+  showResults("/api/random","Pulling a random fresh set from arXiv + Europe PMC…");
+}
+function doTitle(){
+  const q=document.getElementById("q").value.trim();
+  if(!q){document.getElementById("q").focus();document.getElementById("q").placeholder="Type (part of) a title, then click “By title”…";return;}
+  showResults("/api/title?q="+encodeURIComponent(q),
+    `Looking up “${esc(q)}” — typo-tolerant match against Crossref + arXiv…`);
+}
+// Deep links from the menu-bar app: /?mode=random[&cats=A,B] | title&q= | topic&q= | recommend
+function runMode(){
+  const p=new URLSearchParams(location.search), mode=p.get("mode"); if(!mode)return;
+  if(mode==="recommend"){const b=document.querySelector(".recbar");
+    if(b){b.scrollIntoView({behavior:"smooth",block:"center"});const s=document.getElementById("steer");if(s)s.focus();}return;}
+  if(mode==="topic"){doSearchQ((p.get("q")||"").trim());return;}
+  if(mode==="random"){const cats=(p.get("cats")||"").trim();
+    showResults("/api/random"+(cats?"?cats="+encodeURIComponent(cats):""),
+      "Pulling a random fresh set from arXiv + Europe PMC…");return;}
+  if(mode==="title"){const q=(p.get("q")||"").trim();if(!q)return;
+    showResults("/api/title?q="+encodeURIComponent(q),
+      `Looking up “${esc(q)}” — typo-tolerant match against Crossref + arXiv…`);return;}
+}
 
 function doRecommend(){
   const steer=document.getElementById("steer").value.trim();
@@ -535,6 +801,7 @@ fetch("/api/data").then(r=>r.json()).then(d=>{
   document.getElementById("foot").textContent=
     `Paper Agent dashboard · ${d.stats.recommendations} recommendations to date · ${d.stats.daily_runs} daily runs · reviews live from Obsidian · localhost only`;
   render();
+  runMode();   // honor a ?mode=… deep link from the menu-bar app
 }).catch(e=>{document.getElementById("main").innerHTML=`<div class="empty">Failed to load: ${e}</div>`;});
 </script>
 </body></html>"""
