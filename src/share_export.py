@@ -17,6 +17,7 @@ import re
 from datetime import datetime
 
 import paperlib as P
+import playlists as PL
 
 SHARE_DIR = os.path.join(P.ROOT, "shared")
 
@@ -319,6 +320,71 @@ def export_category(name, include_notes=True):
     return res
 
 
+def _corpus_by_key():
+    idx = {}
+    for name in P.load_subjects():
+        for r in _load_records(name):
+            r["_subj"] = name
+            idx[P.norm_key(r)] = r
+    return idx
+
+
+def _playlist_rows(p):
+    """Resolve a playlist's items to corpus records, in the playlist's sort order."""
+    idx = _corpus_by_key()
+    rows = [{"it": it, "r": idx.get(it.get("key"))} for it in p.get("items", [])]
+    sort = p.get("sort", "added")
+    if sort == "title":
+        rows.sort(key=lambda x: ((x["r"] or {}).get("title") or x["it"].get("title") or "").lower())
+    elif sort == "year":
+        rows.sort(key=lambda x: (x["r"] or {}).get("year") or 0, reverse=True)
+    elif sort == "added":
+        rows.sort(key=lambda x: x["it"].get("added_at") or "")
+    # custom = items order (already)
+    return rows
+
+
+def _pl_html(p, rows, include_notes):
+    emoji = _esc(p.get("emoji") or "\U0001F3B5")
+    inner = [f'<div class="kicker">\U0001F3B5 Playlist</div><h1>{emoji} {_esc(p.get("name") or "")}</h1>',
+             f'<div class="meta"><span class="tag">{len(rows)} papers</span></div>', "<h2>Papers</h2>"]
+    for x in rows:
+        r = x["r"] or {"title": x["it"].get("title", "(removed paper)")}
+        note = _note(r.get("title")) if (include_notes and x["r"]) else None
+        inner.append(_paper_card_html(r, note=note, abstract=bool(x["r"])))
+    return _html_doc(f"Playlist: {p.get('name') or ''}", "".join(inner))
+
+
+def _pl_md(p, rows, include_notes):
+    L = [f"# \U0001F3B5 {p.get('emoji') or ''} {p.get('name') or ''}".strip(), "",
+         f"_{len(rows)} papers_", "", "## Papers", ""]
+    for x in rows:
+        r = x["r"] or {"title": x["it"].get("title", "(removed paper)")}
+        url = r.get("url") or ""
+        head = f"[{r.get('title','Untitled')}]({url})" if url else r.get("title", "Untitled")
+        yr = f" ({r['year']})" if r.get("year") else ""
+        L.append(f"- **{head}**{yr}" + (f" — {_authors(r)}" if _authors(r) else ""))
+        if r.get("doi"):
+            L.append(f"  - doi:{r['doi']}")
+        if include_notes and x["r"]:
+            n = _note(r.get("title"))
+            if n and n.get("review"):
+                L.append(f"  - _My note:_ {n['review'].replace(chr(10), ' ')}")
+    L += ["", "---", "_Shared from a personal science library._"]
+    return "\n".join(L)
+
+
+def export_playlist(pid, include_notes=True):
+    p = PL.get(pid)
+    if not p:
+        return {"ok": False, "error": "playlist not found: " + str(pid)}
+    rows = _playlist_rows(p)
+    res = _write("playlist_" + _slug(p.get("name") or pid),
+                 _pl_html(p, rows, include_notes), _pl_md(p, rows, include_notes))
+    res["title"] = "Playlist: " + (p.get("name") or pid)
+    return res
+
+
 def export_paper(title, include_notes=True):
     r, subject = _find_paper(title)
     if not r:
@@ -336,6 +402,8 @@ def export(kind, ident, include_notes=True):
         return export_category(ident, include_notes)
     if kind == "paper":
         return export_paper(ident, include_notes)
+    if kind == "playlist":
+        return export_playlist(ident, include_notes)
     return {"ok": False, "error": "unknown kind: " + str(kind)}
 
 

@@ -181,7 +181,14 @@ look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
   colleague opens in any browser — no app, no account, no Claude needed — and a `.md` to paste into
   Slack / email / a doc / Obsidian. A dive export leads with the **plan your agent proposed**. The
   Share button is on each dive report, on a filtered category, and in a paper's detail panel;
-  "Reveal in Finder" (desktop app) opens the folder so you can attach the file.
+  "Reveal in Finder" (desktop app) opens the folder so you can attach the file. A **playlist**
+  can be shared the same way.
+- **🎵 Playlists** (tab) — Spotify-style custom collections that cut **across** subjects: a project
+  list, a "for fun" queue, a re-read pile. A paper can be in many playlists, and playlists never
+  fetch or move a paper's home subject. Add any paper from its detail popup (🎵 Playlist) — including
+  a fresh search/frontier result, which gets filed into the library first. Sort a playlist by order
+  added / title / year, or **drag to set a custom order**; rename, delete, or ⤴ Share it. Stored in
+  `state["playlists"]`.
 
 These write to your library/`subjects.json`/review folder/`state.json` locally; the unattended
 daily job never uses them. You can also set a default browser for paper links (leaving your system
@@ -253,6 +260,7 @@ science_library_agent/            # this repo (the tool)
 │                   serve_dashboard.py, recommend_now.py, backfill_hooks.py,
 │                   literature_dive.py   (/phone-a-paper engine),
 │                   share_export.py   (portable HTML/Markdown share files),
+│                   playlists.py   (custom cross-subject collections),
 │                   desktop_app.py, menubar_app.py   (optional macOS UI)
 ├── skills/         phone-a-paper/   (Claude Code skill)
 ├── GLOSSARY.md, docs/adr/   (vocabulary + decisions)
