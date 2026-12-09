@@ -26,6 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paperlib as P
 import recommend_now
+import share_export as SX
+import playlists as PL
 
 # ------------------------------------------------------------------ data loading
 _norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
@@ -130,6 +132,7 @@ def build_payload():
         for r in shelf["papers"]:
             total += 1
             r["hook"] = P.hook_for(r)
+            r["_key"] = P.norm_key(r)
             r["review"] = review_of(r.get("title", ""))
             # keep payload lean: drop the big duplicate field
             r.pop("summary", None)
@@ -139,6 +142,7 @@ def build_payload():
                 reviewed.append(rc)
 
     for r in recs:
+        r["_key"] = P.norm_key(r)
         r["review"] = review_of(r.get("title", ""))
         if r["review"].get("reviewed"):
             reviewed.append(r)
@@ -158,6 +162,7 @@ def build_payload():
         "dives": dives,
         "focus_dive": focus,
         "settings": state.get("settings", {}),
+        "playlists": PL.summary(),
         "hero": hero,
         "picked": picked,
         "reading_list": reading_list,
@@ -586,6 +591,23 @@ def harvest_start():
     return {"ok": True, "started": True}
 
 
+# ------------------------------------------------------- reveal an export in Finder (macOS)
+def reveal_in_finder(path):
+    """Reveal a generated share file in Finder — restricted to the shared/ folder."""
+    import subprocess
+    import sys
+    try:
+        real = os.path.realpath(path or "")
+        base = os.path.realpath(SX.SHARE_DIR)
+        if not (real == base or real.startswith(base + os.sep)) or not os.path.exists(real):
+            return {"ok": False, "error": "outside share dir"}
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", real], check=False)
+        return {"ok": True, "path": real}
+    except Exception as e:  # noqa
+        return {"ok": False, "error": repr(e)}
+
+
 # ------------------------------------------------------------------ http handler
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet; we print our own startup line
@@ -629,14 +651,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"subjects": sorted(P.load_subjects().keys())})
             elif u.path == "/api/harvest_status":
                 self._send(200, _HARVEST)
+            elif u.path == "/api/playlists":
+                self._send(200, {"playlists": PL.summary()})
             elif u.path == "/api/paper":
                 qs = urllib.parse.parse_qs(u.query)
                 self._send(200, paper_extra(qs.get("title", [""])[0],
                                             qs.get("hint", [""])[0]))
+            elif u.path.startswith("/shared/"):
+                self._serve_shared(u.path[len("/shared/"):])
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa  — never let the dev server 500 silently
             self._send(500, {"error": repr(e)})
+
+    def _serve_shared(self, name):
+        """Serve a generated export file from the shared/ folder (read-only, no traversal)."""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(html|md)", name or ""):
+            self._send(404, {"error": "not found"})
+            return
+        path = os.path.join(SX.SHARE_DIR, name)
+        if not os.path.isfile(path):
+            self._send(404, {"error": "not found"})
+            return
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        self._send(200, body, "text/html" if name.endswith(".html") else "text/markdown")
 
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -684,6 +723,36 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, set_setting(b.get("key", ""), b.get("value", "")))
             elif u.path == "/api/harvest_start":               # large-scale fetch + file
                 self._send(200, harvest_start())
+            elif u.path == "/api/export":                      # share: dive/category/paper
+                b = self._json_body()
+                res = SX.export(b.get("kind", ""), b.get("id", ""),
+                                b.get("notes", True) is not False)
+                if res.get("ok"):
+                    html = next((f["name"] for f in res["files"] if f["fmt"] == "html"), "")
+                    res["html_url"] = "/shared/" + html if html else ""
+                self._send(200, res)
+            elif u.path == "/api/reveal":                      # show an export in Finder (macOS)
+                self._send(200, reveal_in_finder(self._json_body().get("path", "")))
+            elif u.path == "/api/playlist_create":
+                b = self._json_body()
+                self._send(200, PL.create(b.get("name", ""), b.get("emoji", "")))
+            elif u.path == "/api/playlist_rename":
+                b = self._json_body()
+                self._send(200, PL.rename(b.get("id", ""), b.get("name"), b.get("emoji")))
+            elif u.path == "/api/playlist_delete":
+                self._send(200, PL.delete(self._json_body().get("id", "")))
+            elif u.path == "/api/playlist_add":
+                b = self._json_body()
+                self._send(200, PL.add(b.get("id", ""), b.get("rec") or {}))
+            elif u.path == "/api/playlist_remove":
+                b = self._json_body()
+                self._send(200, PL.remove(b.get("id", ""), b.get("key", "")))
+            elif u.path == "/api/playlist_reorder":
+                b = self._json_body()
+                self._send(200, PL.reorder(b.get("id", ""), b.get("keys") or []))
+            elif u.path == "/api/playlist_set_sort":
+                b = self._json_body()
+                self._send(200, PL.set_sort(b.get("id", ""), b.get("sort", "")))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa
@@ -810,6 +879,34 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 .hvmsg{color:var(--mut);font-size:12px;margin-right:4px;white-space:nowrap}
 .gear{background:none;border:0;color:var(--mut);font-size:17px;cursor:pointer;padding:4px 8px;margin-left:2px}
 .gear:hover{color:var(--fg)}
+.sh{background:transparent;border:1px solid var(--accent);color:var(--accent);border-radius:7px;padding:5px 11px;font-size:12px;font-weight:700;cursor:pointer;margin-left:8px}
+.sh:hover{background:var(--accent);color:#fff}
+.sh:disabled{opacity:.55;cursor:default}
+.catbar{margin:4px 0 14px;color:var(--mut);font-size:14px;display:flex;align-items:center;gap:4px}
+.catbar b{color:var(--fg)}
+.shf{display:flex;gap:10px;align-items:baseline;margin:8px 0;font-size:13px}
+.shf b{color:var(--accent);min-width:70px}
+.pth{color:var(--mut);word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.plhead{display:flex;align-items:center;justify-content:space-between;margin:6px 0 16px}
+.plhead h2{margin:0}
+.pllist{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.plcard{display:flex;align-items:center;gap:12px;background:#141821;border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer}
+.plcard:hover{border-color:var(--accent)}
+.plemoji{font-size:26px;line-height:1;flex:none}
+.plname{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pln{color:var(--mut);font-size:12px;margin-top:2px}
+.plbar{display:flex;align-items:center;gap:16px;color:var(--mut);font-size:13px;margin:2px 0 14px;flex-wrap:wrap}
+.plsort select{margin-left:4px}
+.plhint{color:var(--mut);font-size:12px}
+.plrows{display:flex;flex-direction:column;gap:6px}
+.plrow{display:flex;align-items:center;gap:10px;background:#141821;border:1px solid var(--line);border-radius:9px;padding:9px 12px}
+.plrow.dragging{opacity:.5;border-color:var(--accent)}
+.pgrip{cursor:grab;color:var(--mut);font-size:16px;user-select:none;flex:none}
+.plbody{flex:1;cursor:pointer;min-width:0}
+.plrt{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plrm{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plx{background:none;border:0;color:var(--mut);cursor:pointer;font-size:14px;padding:4px 8px;flex:none}
+.plx:hover{color:#e0506b}
 .tab{background:none;border:0;color:var(--mut);padding:11px 18px;font-weight:700;font-size:14px;
   cursor:pointer;border-bottom:2px solid transparent}
 .tab:hover{color:var(--fg)}
@@ -850,6 +947,7 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="library" onclick="setTab('library')">Library</button>
     <button class="tab" data-tab="dives" onclick="setTab('dives')">📞 Dives <span class="tn" id="tabDiveN"></span></button>
+    <button class="tab" data-tab="playlists" onclick="setTab('playlists')">🎵 Playlists <span class="tn" id="tabPlN"></span></button>
     <div class="tabsp"></div>
     <span class="hvmsg" id="hvMsg"></span>
     <button class="hv" id="hvBtn" onclick="doHarvest()" title="Fetch fresh papers across ALL your subjects and file the new ones into the corpus">⬇ Fetch new papers</button>
@@ -998,6 +1096,8 @@ function openDetail(id){
     p.url?`<a href="#" onclick="openPaper('${esc(p.url)}');return false;">Open paper ↗</a>`:"",
     pdf?`<a href="#" class="sec" onclick="openPaper('${esc(pdf)}');return false;">PDF ↗</a>`:"",
     `<button class="sec" onclick="doNote('${id}')">📝 Notes</button>`,
+    `<button class="sec" onclick="shareItem('paper','${id}',this)" title="Save a shareable HTML + Markdown file of this paper (with your note)">⤴ Share</button>`,
+    `<button class="sec" onclick="togglePlay()">🎵 Playlist</button>`,
     `<button class="sec" onclick="doMoreLike('${id}')">✨ More like this</button>`,
     (canAdd&&addOpts)?`<button class="sec" onclick="toggleAdd()">➕ Add to library</button>`:"",
     (canMove&&opts)?`<button class="sec" onclick="toggleMove()">🗂 Move…</button>`:"",
@@ -1011,6 +1111,12 @@ function openDetail(id){
       <span>Add to</span><select id="daddSel">${addOpts}</select>
       <button class="sec" onclick="doAdd('${id}')">Add</button>
       <span class="busy" id="daddMsg"></span></div>`:"";
+  const plOpts=((DATA&&DATA.playlists)||[]).map(pl=>`<option value="${esc(pl.id)}">${esc((pl.emoji||"🎵")+" "+pl.name)}</option>`).join("");
+  const playSubj=canAdd?`<span>file into</span><select id="dplaySubj" class="fld" style="max-width:150px">${addOpts}</select> `:"";
+  const playCtl=`<div class="mv" id="dplay" style="display:none">
+      ${playSubj}<span>playlist</span><select id="dplaySel" onchange="plSelChange()">${plOpts}<option value="__new__">＋ New…</option></select>
+      <input id="dplayNew" class="fld" style="display:none;max-width:160px" placeholder="new playlist name" autocomplete="off">
+      <button class="sec" onclick="doPlayAdd('${id}')">Add</button><span class="busy" id="dplayMsg"></span></div>`;
   document.getElementById("modal").innerHTML=`<div class="sheet">
     <div class="top" style="background:${g}">
       <div class="x" onclick="closeDetail()" title="Close">×</div>
@@ -1031,6 +1137,7 @@ function openDetail(id){
       <div id="drel" class="mini"><div class="busy">loading…</div></div>
       <div class="acts">${acts}</div>
       ${addCtl}
+      ${playCtl}
       ${moveCtl}
     </div></div>`;
   document.getElementById("modal").classList.add("open");
@@ -1196,7 +1303,7 @@ function hl(s){if(!FILTER.q)return esc(s);const q=FILTER.q.replace(/[.*+?^${}()|
   return esc(s).replace(new RegExp("("+q+")","ig"),"<mark>$1</mark>");}
 
 // ---- Tabs: Library | Dives (phone-a-paper reports) ----
-let TAB="library", DIVE=null;
+let TAB="library", DIVE=null, PLAYLIST=null;
 function syncTabBar(){
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.tab===TAB));
   const chips=document.getElementById("chips"), rb=document.querySelector(".recbar");
@@ -1204,8 +1311,138 @@ function syncTabBar(){
   if(rb)rb.style.display=TAB==="library"?"":"none";
   const n=document.getElementById("tabDiveN");
   if(n)n.textContent=(DATA&&DATA.dives&&DATA.dives.length)?("· "+DATA.dives.length):"";
+  const pn=document.getElementById("tabPlN");
+  if(pn)pn.textContent=(DATA&&DATA.playlists&&DATA.playlists.length)?("· "+DATA.playlists.length):"";
 }
-function setTab(t){TAB=t;if(t!=="dives")DIVE=null;render();window.scrollTo(0,0);}
+function setTab(t){TAB=t;if(t!=="dives")DIVE=null;if(t!=="playlists")PLAYLIST=null;render();window.scrollTo(0,0);}
+let LAST_SHARE=null;
+function shareItem(kind, ident, btn){
+  let id=ident;
+  if(kind==="paper"){const p=CARD_REG[ident]; if(!p)return; id=p.title;}
+  if(btn){btn.disabled=true; btn.dataset.o=btn.textContent; btn.textContent="saving…";}
+  const done=()=>{if(btn){btn.disabled=false; btn.textContent=btn.dataset.o||"⤴ Share";}};
+  fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({kind:kind,id:id,notes:true})}).then(r=>r.json()).then(d=>{
+    done(); if(!d.ok){alert("Share failed: "+(d.error||"unknown"));return;} shareSheet(d);
+  }).catch(e=>{done(); alert("Share failed.");});
+}
+function shareCategory(btn){ if(FILTER.subject) shareItem("category", FILTER.subject, btn); }
+function shareSheet(d){
+  LAST_SHARE=d;
+  const hf=(d.files||[]).find(x=>x.fmt==="html")||{}, mf=(d.files||[]).find(x=>x.fmt==="md")||{};
+  const url=location.origin+(d.html_url||"");
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2a40,#11141a)">
+    <div class="x" onclick="closeDetail()">×</div><div class="cls">Share</div>
+    <h2>${esc(d.title||"Shared")}</h2>
+    <div class="meta">Two self-contained files — anyone can open the .html in a browser, no app or account needed.</div></div>
+    <div class="bd">
+      <div class="shf"><b>HTML</b><span class="pth">${esc(hf.path||"")}</span></div>
+      <div class="shf"><b>Markdown</b><span class="pth">${esc(mf.path||"")}</span></div>
+      <div class="acts">
+        <button onclick="openPaper('${esc(url)}')">Preview HTML ↗</button>
+        <button class="sec" onclick="revealShare()">Reveal in Finder</button>
+        <button class="sec" onclick="closeDetail()">Done</button>
+      </div>
+      <div class="busy" id="shMsg">Email or AirDrop the .html to a colleague; paste the .md into Slack, a doc, or Obsidian.</div>
+    </div></div>`;
+  document.getElementById("modal").classList.add("open");
+}
+function revealShare(){
+  if(!LAST_SHARE)return; const f=(LAST_SHARE.files||[]).find(x=>x.fmt==="html")||(LAST_SHARE.files||[])[0]; if(!f)return;
+  fetch("/api/reveal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:f.path})})
+    .then(r=>r.json()).then(d=>{const m=document.getElementById("shMsg"); if(m)m.textContent=d.ok?"Revealed in Finder.":"Open the folder shown above (reveal works in the desktop app on macOS).";}).catch(()=>{});
+}
+// ---- Playlists: custom, cross-subject collections ----
+function plIndex(){const idx={};(DATA.subjects||[]).forEach(s=>(s.papers||[]).forEach(p=>{if(p._key)idx[p._key]={...p,subject:p.subject||s.name,class:p.class||s.class,in_corpus:true};}));return idx;}
+function renderPlaylists(){
+  const m=document.getElementById("main"), pls=(DATA.playlists||[]);
+  if(PLAYLIST){const p=pls.find(x=>x.id===PLAYLIST); m.innerHTML=p?playlistView(p):`<div class="empty">That playlist is gone.</div>`; if(p)wirePlDrag(); return;}
+  let h=`<div class="plhead"><h2>Your playlists</h2><button class="sh" onclick="newPlaylist()">＋ New playlist</button></div>`;
+  h+= pls.length ? `<div class="pllist">`+pls.map(plCard).join("")+`</div>`
+    : `<div class="empty">No playlists yet. Make one to group papers your own way — a project, a “for fun” list, a re-read queue — across subjects. Add papers from any paper’s popup (🎵 Playlist).</div>`;
+  m.innerHTML=h;
+}
+function plCard(p){return `<div class="plcard" onclick="openPlaylist('${p.id}')"><div class="plemoji">${esc(p.emoji||"🎵")}</div><div style="min-width:0"><div class="plname">${esc(p.name)}</div><div class="pln">${p.count} paper${p.count===1?"":"s"}</div></div></div>`;}
+function openPlaylist(id){PLAYLIST=id;TAB="playlists";render();window.scrollTo(0,0);}
+function backToPlaylists(){PLAYLIST=null;render();window.scrollTo(0,0);}
+const PL_SORTS={added:"Order added",title:"Title A–Z",year:"Year",custom:"Custom (drag)"};
+function playlistView(p){
+  const idx=plIndex(), sort=p.sort||"added";
+  let rows=(p.items||[]).map(it=>({it,r:idx[it.key]}));
+  if(sort==="title")rows.sort((a,b)=>(((a.r&&a.r.title)||a.it.title||"").toLowerCase()).localeCompare(((b.r&&b.r.title)||b.it.title||"").toLowerCase()));
+  else if(sort==="year")rows.sort((a,b)=>(((b.r&&b.r.year)||0)-((a.r&&a.r.year)||0)));
+  else if(sort==="added")rows.sort((a,b)=>((a.it.added_at||"").localeCompare(b.it.added_at||"")));
+  const sel=Object.keys(PL_SORTS).map(k=>`<option value="${k}" ${k===sort?"selected":""}>${PL_SORTS[k]}</option>`).join("");
+  let h=`<div class="rtop"><button class="bk" onclick="backToPlaylists()">← Playlists</button>`+
+    `<button class="sh" onclick="shareItem('playlist','${p.id}',this)" title="Share this playlist as HTML + Markdown">⤴ Share</button>`+
+    `<button class="sh" onclick="editPlaylist('${p.id}')">✎ Rename</button>`+
+    `<button class="sh" onclick="confirmDeletePlaylist('${p.id}')">🗑 Delete</button>`+
+    `<h2>${esc(p.emoji||"🎵")} ${esc(p.name)}</h2></div>`+
+    `<div class="plbar"><span>${rows.length} paper${rows.length===1?"":"s"}</span>`+
+    `<label class="plsort">Sort <select onchange="setPlSort('${p.id}',this.value)">${sel}</select></label>`+
+    `<span class="plhint">drag ⠿ to make a custom order</span></div>`;
+  if(!rows.length)return h+`<div class="empty">Empty — add papers from any paper’s popup (🎵 Playlist).</div>`;
+  h+=`<div class="plrows" id="plrows" data-pl="${p.id}">`;
+  rows.forEach(({it,r})=>{
+    const title=(r&&r.title)||it.title||"(removed)";
+    const meta=r?`${esc(authStr(r.authors))}${r.year?" · "+r.year:""}${r.subject?" · "+esc(r.subject):""}`:`<i>no longer in your library</i>`;
+    const cid=r?regCard({...r,_corpus:true}):"";
+    h+=`<div class="plrow" draggable="true" data-key="${esc(it.key)}"><span class="pgrip">⠿</span>`+
+       `<div class="plbody" ${r?`onclick="openDetail('${cid}')"`:""}><div class="plrt">${esc(title)}</div><div class="plrm">${meta}</div></div>`+
+       `<button class="plx" title="Remove from playlist" onclick="plRemove('${p.id}','${esc(it.key)}',event)">✕</button></div>`;
+  });
+  return h+`</div>`;
+}
+function wirePlDrag(){
+  const box=document.getElementById("plrows"); if(!box)return; let drag=null;
+  box.querySelectorAll(".plrow").forEach(row=>{
+    row.addEventListener("dragstart",()=>{drag=row;row.classList.add("dragging");});
+    row.addEventListener("dragend",()=>{row.classList.remove("dragging");drag=null;plPersist(box);});
+    row.addEventListener("dragover",e=>{e.preventDefault();if(!drag)return;const a=plAfter(box,e.clientY);if(a==null)box.appendChild(drag);else box.insertBefore(drag,a);});
+  });
+}
+function plAfter(box,y){const els=[...box.querySelectorAll(".plrow:not(.dragging)")];let best={o:-Infinity,el:null};els.forEach(c=>{const b=c.getBoundingClientRect();const o=y-b.top-b.height/2;if(o<0&&o>best.o)best={o,el:c};});return best.el;}
+function plPersist(box){const keys=[...box.querySelectorAll(".plrow")].map(r=>r.dataset.key);const pid=box.dataset.pl;
+  fetch("/api/playlist_reorder",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:pid,keys})}).then(()=>refreshData(()=>{if(TAB==="playlists")render();}));}
+function setPlSort(id,sort){fetch("/api/playlist_set_sort",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,sort})}).then(()=>refreshData(()=>{if(TAB==="playlists")render();}));}
+function plRemove(id,key,ev){if(ev)ev.stopPropagation();fetch("/api/playlist_remove",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,key})}).then(()=>refreshData(()=>{if(TAB==="playlists")render();}));}
+function plSheet(title,name,emoji,onsave){
+  window.__plSave=onsave;
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#2a1d40,#141119)">`+
+    `<div class="x" onclick="closeDetail()">×</div><div class="cls">Playlist</div><h2>${esc(title)}</h2>`+
+    `<div class="meta">Group papers your own way, across subjects. Playlists never fetch and never move a paper’s home subject.</div></div>`+
+    `<div class="bd"><div class="lab">Emoji</div><input id="plEmoji" class="fld" style="max-width:90px" value="${esc(emoji||"")}" placeholder="🎵" autocomplete="off">`+
+    `<div class="lab" style="margin-top:12px">Name</div><input id="plName" class="fld" value="${esc(name||"")}" placeholder="e.g. Project ALKBH1" autocomplete="off">`+
+    `<div class="acts"><button onclick="plSave()">Save</button><button class="sec" onclick="closeDetail()">Cancel</button></div><div class="busy" id="plMsg"></div></div></div>`;
+  document.getElementById("modal").classList.add("open");const fn=document.getElementById("plName");if(fn)fn.focus();
+}
+function plSave(){const name=(document.getElementById("plName").value||"").trim();const emoji=(document.getElementById("plEmoji").value||"").trim();
+  if(!name){document.getElementById("plMsg").textContent="Name required.";return;}if(window.__plSave)window.__plSave(name,emoji);}
+function newPlaylist(){plSheet("New playlist","","🎵",(name,emoji)=>{
+  fetch("/api/playlist_create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,emoji})}).then(r=>r.json()).then(d=>{if(d.ok){closeDetail();refreshData(()=>{PLAYLIST=d.playlist.id;render();});}else document.getElementById("plMsg").textContent=d.error||"failed";});});}
+function editPlaylist(id){const p=(DATA.playlists||[]).find(x=>x.id===id);if(!p)return;plSheet("Rename playlist",p.name,p.emoji,(name,emoji)=>{
+  fetch("/api/playlist_rename",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,name,emoji})}).then(()=>{closeDetail();refreshData(()=>render());});});}
+function confirmDeletePlaylist(id){const p=(DATA.playlists||[]).find(x=>x.id===id);
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#40201d,#19110f)">`+
+    `<div class="x" onclick="closeDetail()">×</div><div class="cls">Delete playlist</div><h2>Delete “${esc(p?p.name:"")}”?</h2>`+
+    `<div class="meta">The playlist is removed. Your papers stay in the library — only this grouping goes away.</div></div>`+
+    `<div class="bd"><div class="acts"><button onclick="doDeletePlaylist('${id}')">Delete playlist</button><button class="sec" onclick="closeDetail()">Cancel</button></div></div></div>`;
+  document.getElementById("modal").classList.add("open");}
+function doDeletePlaylist(id){fetch("/api/playlist_delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})}).then(()=>{closeDetail();PLAYLIST=null;refreshData(()=>render());});}
+function togglePlay(){const m=document.getElementById("dplay");if(m)m.style.display=m.style.display==="none"?"flex":"none";}
+function plSelChange(){const s=document.getElementById("dplaySel"),n=document.getElementById("dplayNew");if(n)n.style.display=(s.value==="__new__")?"":"none";}
+function doPlayAdd(cid){const p=CARD_REG[cid];if(!p)return;const sel=document.getElementById("dplaySel"),msg=document.getElementById("dplayMsg");if(!sel)return;
+  const rec={id:p.id,doi:p.doi,title:p.title,url:p.url};
+  const addToPl=(pid)=>fetch("/api/playlist_add",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:pid,rec})}).then(r=>r.json()).then(d=>{msg.textContent=d.ok?(d.already?"Already in it ✓":"Added ✓"):("Failed: "+(d.error||""));refreshData();});
+  const withPl=(pid)=>{const fresh=(!p._corpus&&!p.in_corpus);
+    if(fresh){const ss=document.getElementById("dplaySubj");const subj=ss?ss.value:(p._subj||p.subject||(DATA.subject_names||[])[0]);msg.textContent="filing…";
+      fetch("/api/add_to_library",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...p,subject:subj})}).then(r=>r.json()).then(()=>addToPl(pid));}
+    else addToPl(pid);};
+  let pid=sel.value;
+  if(pid==="__new__"){const nm=(document.getElementById("dplayNew").value||"").trim();if(!nm){msg.textContent="Type a name.";return;}msg.textContent="creating…";
+    fetch("/api/playlist_create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:nm,emoji:"🎵"})}).then(r=>r.json()).then(d=>{if(d.ok)withPl(d.playlist.id);else msg.textContent=d.error||"failed";});}
+  else withPl(pid);
+}
 function openDive(id){DIVE=id;TAB="dives";render();window.scrollTo(0,0);}
 function backToDives(){DIVE=null;render();window.scrollTo(0,0);}
 function diveToCategory(cat){DIVE=null;setTab("library");setF("subject",cat);}
@@ -1226,7 +1463,7 @@ function diveCard(d){
 function diveReport(d){
   const when=(d.created_at||"").replace("T"," ").slice(0,16);
   let h=`<div class="divereport">
-    <div class="rtop"><button class="bk" onclick="backToDives()">← All dives</button>
+    <div class="rtop"><button class="bk" onclick="backToDives()">← All dives</button><button class="sh" onclick="shareItem('dive','${esc(d.id||"")}',this)" title="Save a self-contained HTML + Markdown file to share this dive">⤴ Share</button>
     <h2>${esc(d.concept||"(untitled dive)")}</h2></div>
     <div class="dmeta">${when} · filed into <b style="cursor:pointer;color:var(--accent)" onclick="diveToCategory('${esc(d.category||"")}')">${esc(d.category||"—")}</b>${d.category_created?" (new category)":""}</div>`;
   if(d.task)h+=`<div class="task">Task: ${esc(d.task)}</div>`;
@@ -1247,6 +1484,7 @@ function render(){
   CARD_REG={};CARD_SEQ=0;                       // fresh card registry for this render
   syncTabBar();
   if(TAB==="dives"){renderDives();return;}
+  if(TAB==="playlists"){renderPlaylists();return;}
   const d=DATA; const m=document.getElementById("main"); let h="";
   // chips
   const subs=d.subjects.map(s=>s.name);
@@ -1265,6 +1503,9 @@ function render(){
     h+=shelf("Reviewed",d.reviewed,{empty:"No reviews yet — write one from any paper's popup."});
     h+=`<section class="shelf"><h2>Fresh from frontier journals <span class="n" id="frn">loading…</span></h2>
         <div class="row" id="frontier"><div class="loading">fetching Cell / Nature / Science…</div></div></section>`;
+  }
+  if(FILTER.subject){
+    h+=`<div class="catbar">Category <b>${esc(FILTER.subject)}</b> — <button class="sh" onclick="shareCategory(this)" title="Save a shareable HTML + Markdown file of this whole category">⤴ Share category</button></div>`;
   }
   // subject shelves (filtered)
   for(const s of d.subjects){

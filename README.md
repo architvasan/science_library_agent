@@ -176,6 +176,19 @@ look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
 - **⚙ Settings** (tab bar) — choose which browser opens paper links (System default / Chrome /
   Brave / Firefox / Safari / Edge / Arc / custom bundle id), remembered across launches; applies
   in the desktop app and overrides the `PAPER_BROWSER_BUNDLE` env default below.
+- **⤴ Share** — export a **dive**, a **category**, or a **single paper** (with your review notes)
+  as two portable files written to `<library>/shared/`: a styled, **self-contained `.html`** your
+  colleague opens in any browser — no app, no account, no Claude needed — and a `.md` to paste into
+  Slack / email / a doc / Obsidian. A dive export leads with the **plan your agent proposed**. The
+  Share button is on each dive report, on a filtered category, and in a paper's detail panel;
+  "Reveal in Finder" (desktop app) opens the folder so you can attach the file. A **playlist**
+  can be shared the same way.
+- **🎵 Playlists** (tab) — Spotify-style custom collections that cut **across** subjects: a project
+  list, a "for fun" queue, a re-read pile. A paper can be in many playlists, and playlists never
+  fetch or move a paper's home subject. Add any paper from its detail popup (🎵 Playlist) — including
+  a fresh search/frontier result, which gets filed into the library first. Sort a playlist by order
+  added / title / year, or **drag to set a custom order**; rename, delete, or ⤴ Share it. Stored in
+  `state["playlists"]`.
 
 These write to your library/`subjects.json`/review folder/`state.json` locally; the unattended
 daily job never uses them. You can also set a default browser for paper links (leaving your system
@@ -246,10 +259,12 @@ science_library_agent/            # this repo (the tool)
 │                   config_env.py, agent_prompt.md,
 │                   serve_dashboard.py, recommend_now.py, backfill_hooks.py,
 │                   literature_dive.py   (/phone-a-paper engine),
+│                   share_export.py   (portable HTML/Markdown share files),
+│                   playlists.py   (custom cross-subject collections),
 │                   desktop_app.py, menubar_app.py   (optional macOS UI)
 ├── skills/         phone-a-paper/   (Claude Code skill)
 ├── GLOSSARY.md, docs/adr/   (vocabulary + decisions)
-├── scripts/        setup.py, daily_run.sh, build_mac_app.py  (+ generated/ scheduler files)
+├── scripts/        setup.py, install_skill.py, daily_run.sh, build_mac_app.py  (+ generated/)
 ├── docs/           obsidian.md, templates/
 ├── examples/       subjects/  (worked configs)
 ├── config.example.json, subjects.example.json
