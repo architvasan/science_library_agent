@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paperlib as P
 import recommend_now
+import share_export as SX
 
 # ------------------------------------------------------------------ data loading
 _norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
@@ -586,6 +587,23 @@ def harvest_start():
     return {"ok": True, "started": True}
 
 
+# ------------------------------------------------------- reveal an export in Finder (macOS)
+def reveal_in_finder(path):
+    """Reveal a generated share file in Finder — restricted to the shared/ folder."""
+    import subprocess
+    import sys
+    try:
+        real = os.path.realpath(path or "")
+        base = os.path.realpath(SX.SHARE_DIR)
+        if not (real == base or real.startswith(base + os.sep)) or not os.path.exists(real):
+            return {"ok": False, "error": "outside share dir"}
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", real], check=False)
+        return {"ok": True, "path": real}
+    except Exception as e:  # noqa
+        return {"ok": False, "error": repr(e)}
+
+
 # ------------------------------------------------------------------ http handler
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet; we print our own startup line
@@ -633,10 +651,25 @@ class Handler(BaseHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(u.query)
                 self._send(200, paper_extra(qs.get("title", [""])[0],
                                             qs.get("hint", [""])[0]))
+            elif u.path.startswith("/shared/"):
+                self._serve_shared(u.path[len("/shared/"):])
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa  — never let the dev server 500 silently
             self._send(500, {"error": repr(e)})
+
+    def _serve_shared(self, name):
+        """Serve a generated export file from the shared/ folder (read-only, no traversal)."""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(html|md)", name or ""):
+            self._send(404, {"error": "not found"})
+            return
+        path = os.path.join(SX.SHARE_DIR, name)
+        if not os.path.isfile(path):
+            self._send(404, {"error": "not found"})
+            return
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        self._send(200, body, "text/html" if name.endswith(".html") else "text/markdown")
 
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -684,6 +717,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, set_setting(b.get("key", ""), b.get("value", "")))
             elif u.path == "/api/harvest_start":               # large-scale fetch + file
                 self._send(200, harvest_start())
+            elif u.path == "/api/export":                      # share: dive/category/paper
+                b = self._json_body()
+                res = SX.export(b.get("kind", ""), b.get("id", ""),
+                                b.get("notes", True) is not False)
+                if res.get("ok"):
+                    html = next((f["name"] for f in res["files"] if f["fmt"] == "html"), "")
+                    res["html_url"] = "/shared/" + html if html else ""
+                self._send(200, res)
+            elif u.path == "/api/reveal":                      # show an export in Finder (macOS)
+                self._send(200, reveal_in_finder(self._json_body().get("path", "")))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:          # noqa
@@ -810,6 +853,14 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 .hvmsg{color:var(--mut);font-size:12px;margin-right:4px;white-space:nowrap}
 .gear{background:none;border:0;color:var(--mut);font-size:17px;cursor:pointer;padding:4px 8px;margin-left:2px}
 .gear:hover{color:var(--fg)}
+.sh{background:transparent;border:1px solid var(--accent);color:var(--accent);border-radius:7px;padding:5px 11px;font-size:12px;font-weight:700;cursor:pointer;margin-left:8px}
+.sh:hover{background:var(--accent);color:#fff}
+.sh:disabled{opacity:.55;cursor:default}
+.catbar{margin:4px 0 14px;color:var(--mut);font-size:14px;display:flex;align-items:center;gap:4px}
+.catbar b{color:var(--fg)}
+.shf{display:flex;gap:10px;align-items:baseline;margin:8px 0;font-size:13px}
+.shf b{color:var(--accent);min-width:70px}
+.pth{color:var(--mut);word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 .tab{background:none;border:0;color:var(--mut);padding:11px 18px;font-weight:700;font-size:14px;
   cursor:pointer;border-bottom:2px solid transparent}
 .tab:hover{color:var(--fg)}
@@ -998,6 +1049,7 @@ function openDetail(id){
     p.url?`<a href="#" onclick="openPaper('${esc(p.url)}');return false;">Open paper ↗</a>`:"",
     pdf?`<a href="#" class="sec" onclick="openPaper('${esc(pdf)}');return false;">PDF ↗</a>`:"",
     `<button class="sec" onclick="doNote('${id}')">📝 Notes</button>`,
+    `<button class="sec" onclick="shareItem('paper','${id}',this)" title="Save a shareable HTML + Markdown file of this paper (with your note)">⤴ Share</button>`,
     `<button class="sec" onclick="doMoreLike('${id}')">✨ More like this</button>`,
     (canAdd&&addOpts)?`<button class="sec" onclick="toggleAdd()">➕ Add to library</button>`:"",
     (canMove&&opts)?`<button class="sec" onclick="toggleMove()">🗂 Move…</button>`:"",
@@ -1206,6 +1258,43 @@ function syncTabBar(){
   if(n)n.textContent=(DATA&&DATA.dives&&DATA.dives.length)?("· "+DATA.dives.length):"";
 }
 function setTab(t){TAB=t;if(t!=="dives")DIVE=null;render();window.scrollTo(0,0);}
+let LAST_SHARE=null;
+function shareItem(kind, ident, btn){
+  let id=ident;
+  if(kind==="paper"){const p=CARD_REG[ident]; if(!p)return; id=p.title;}
+  if(btn){btn.disabled=true; btn.dataset.o=btn.textContent; btn.textContent="saving…";}
+  const done=()=>{if(btn){btn.disabled=false; btn.textContent=btn.dataset.o||"⤴ Share";}};
+  fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({kind:kind,id:id,notes:true})}).then(r=>r.json()).then(d=>{
+    done(); if(!d.ok){alert("Share failed: "+(d.error||"unknown"));return;} shareSheet(d);
+  }).catch(e=>{done(); alert("Share failed.");});
+}
+function shareCategory(btn){ if(FILTER.subject) shareItem("category", FILTER.subject, btn); }
+function shareSheet(d){
+  LAST_SHARE=d;
+  const hf=(d.files||[]).find(x=>x.fmt==="html")||{}, mf=(d.files||[]).find(x=>x.fmt==="md")||{};
+  const url=location.origin+(d.html_url||"");
+  document.getElementById("modal").innerHTML=`<div class="sheet"><div class="top" style="background:linear-gradient(135deg,#1d2a40,#11141a)">
+    <div class="x" onclick="closeDetail()">×</div><div class="cls">Share</div>
+    <h2>${esc(d.title||"Shared")}</h2>
+    <div class="meta">Two self-contained files — anyone can open the .html in a browser, no app or account needed.</div></div>
+    <div class="bd">
+      <div class="shf"><b>HTML</b><span class="pth">${esc(hf.path||"")}</span></div>
+      <div class="shf"><b>Markdown</b><span class="pth">${esc(mf.path||"")}</span></div>
+      <div class="acts">
+        <button onclick="openPaper('${esc(url)}')">Preview HTML ↗</button>
+        <button class="sec" onclick="revealShare()">Reveal in Finder</button>
+        <button class="sec" onclick="closeDetail()">Done</button>
+      </div>
+      <div class="busy" id="shMsg">Email or AirDrop the .html to a colleague; paste the .md into Slack, a doc, or Obsidian.</div>
+    </div></div>`;
+  document.getElementById("modal").classList.add("open");
+}
+function revealShare(){
+  if(!LAST_SHARE)return; const f=(LAST_SHARE.files||[]).find(x=>x.fmt==="html")||(LAST_SHARE.files||[])[0]; if(!f)return;
+  fetch("/api/reveal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:f.path})})
+    .then(r=>r.json()).then(d=>{const m=document.getElementById("shMsg"); if(m)m.textContent=d.ok?"Revealed in Finder.":"Open the folder shown above (reveal works in the desktop app on macOS).";}).catch(()=>{});
+}
 function openDive(id){DIVE=id;TAB="dives";render();window.scrollTo(0,0);}
 function backToDives(){DIVE=null;render();window.scrollTo(0,0);}
 function diveToCategory(cat){DIVE=null;setTab("library");setF("subject",cat);}
@@ -1226,7 +1315,7 @@ function diveCard(d){
 function diveReport(d){
   const when=(d.created_at||"").replace("T"," ").slice(0,16);
   let h=`<div class="divereport">
-    <div class="rtop"><button class="bk" onclick="backToDives()">← All dives</button>
+    <div class="rtop"><button class="bk" onclick="backToDives()">← All dives</button><button class="sh" onclick="shareItem('dive','${esc(d.id||"")}',this)" title="Save a self-contained HTML + Markdown file to share this dive">⤴ Share</button>
     <h2>${esc(d.concept||"(untitled dive)")}</h2></div>
     <div class="dmeta">${when} · filed into <b style="cursor:pointer;color:var(--accent)" onclick="diveToCategory('${esc(d.category||"")}')">${esc(d.category||"—")}</b>${d.category_created?" (new category)":""}</div>`;
   if(d.task)h+=`<div class="task">Task: ${esc(d.task)}</div>`;
@@ -1265,6 +1354,9 @@ function render(){
     h+=shelf("Reviewed",d.reviewed,{empty:"No reviews yet — write one from any paper's popup."});
     h+=`<section class="shelf"><h2>Fresh from frontier journals <span class="n" id="frn">loading…</span></h2>
         <div class="row" id="frontier"><div class="loading">fetching Cell / Nature / Science…</div></div></section>`;
+  }
+  if(FILTER.subject){
+    h+=`<div class="catbar">Category <b>${esc(FILTER.subject)}</b> — <button class="sh" onclick="shareCategory(this)" title="Save a shareable HTML + Markdown file of this whole category">⤴ Share category</button></div>`;
   }
   // subject shelves (filtered)
   for(const s of d.subjects){
