@@ -189,6 +189,15 @@ look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
   a fresh search/frontier result, which gets filed into the library first. Sort a playlist by order
   added / title / year, or **drag to set a custom order**; rename, delete, or ⤴ Share it. Stored in
   `state["playlists"]`.
+- **🛑 PubPeer integrity check** — every paper is checked against [PubPeer](https://pubpeer.com)
+  (by DOI) as it's filed, so post-publication problems don't slip in unnoticed. It **flags, never
+  blocks**: a paper is still added, but if PubPeer has it, the card and detail panel show a tier —
+  **🛑 Retracted**, **⚠️ Concern raised**, or **💬 Commented** — with a link to the thread, so you
+  judge for yourself. Tiers come from PubPeer's structured `updates` (retraction / expression-of-
+  concern), not scraped sentiment — the same batch endpoint the official PubPeer browser extension
+  uses, so no scraping or key is needed. Stored per-record as a `pubpeer` field; toggle with
+  `settings.pubpeer_check`. Sweep an existing library with `python src/pubpeer.py backfill`
+  (add `--all` to re-check everything, e.g. to catch newly-posted retractions).
 
 These write to your library/`subjects.json`/review folder/`state.json` locally; the unattended
 daily job never uses them. You can also set a default browser for paper links (leaving your system
@@ -261,6 +270,7 @@ science_library_agent/            # this repo (the tool)
 │                   literature_dive.py   (/phone-a-paper engine),
 │                   share_export.py   (portable HTML/Markdown share files),
 │                   playlists.py   (custom cross-subject collections),
+│                   pubpeer.py   (PubPeer integrity check — flag retractions/concerns),
 │                   desktop_app.py, menubar_app.py   (optional macOS UI)
 ├── skills/         phone-a-paper/   (Claude Code skill)
 ├── GLOSSARY.md, docs/adr/   (vocabulary + decisions)
