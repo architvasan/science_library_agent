@@ -818,6 +818,18 @@ main{padding:8px 0 80px}
 .cover .ct{font-size:14px;font-weight:700;line-height:1.28;max-height:3.9em;overflow:hidden;color:#fff;
   text-shadow:0 1px 3px rgba(0,0,0,.45)}
 .badge{position:absolute;top:9px;right:11px;font-size:15px}
+.ppline{margin-bottom:1px}
+.pppill{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.3px}
+.pppill.retracted{background:rgba(224,80,107,.18);color:#ff9bad;border:1px solid rgba(224,80,107,.5)}
+.pppill.concern{background:rgba(240,180,60,.16);color:#f0c45a;border:1px solid rgba(240,180,60,.5)}
+.pppill.commented{background:rgba(120,150,200,.16);color:#a9c0e6;border:1px solid rgba(120,150,200,.45)}
+.ppbanner{display:flex;align-items:flex-start;gap:10px;margin:0 0 14px;padding:11px 13px;border-radius:10px;font-size:13px;line-height:1.4}
+.ppbanner .ppe{font-size:18px;line-height:1.1;flex:none}
+.ppbanner a{margin-left:auto;white-space:nowrap;align-self:center}
+.ppbanner .ppsub{color:var(--mut);font-size:11.5px;margin-top:3px;font-weight:400}
+.ppbanner.retracted{background:rgba(224,80,107,.14);border:1px solid rgba(224,80,107,.5)}
+.ppbanner.concern{background:rgba(240,180,60,.12);border:1px solid rgba(240,180,60,.45)}
+.ppbanner.commented{background:rgba(120,150,200,.10);border:1px solid rgba(120,150,200,.35)}
 .body{padding:11px 14px 13px;display:flex;flex-direction:column;gap:6px}
 .auth{color:var(--mut);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hook{font-size:12.6px;color:#cfd6df;max-height:5.6em;overflow:hidden}
@@ -1051,6 +1063,21 @@ const BADGE={loved:"❤️",liked:"👍",meh:"😐",disliked:"👎","couldnt-obt
 function badge(rv){if(!rv)return"";const v=(rv.verdict||"").toLowerCase();const s=(rv.status||"").toLowerCase();
   let e=BADGE[v]||BADGE[s]||(rv.reviewed?"✓":"");return e?`<span class="badge" title="${esc(v||s)}">${e}</span>`:"";}
 function authStr(a){if(!a||!a.length)return"";return a.slice(0,3).join(", ")+(a.length>3?" +"+(a.length-3):"");}
+// --- PubPeer integrity flag (flag, never block) ---
+const PP_EMOJI={retracted:"🛑",concern:"⚠️",commented:"💬"};
+const PP_LABEL={retracted:"Retracted",concern:"Concern raised",commented:"PubPeer comments"};
+function ppInfo(p){const pp=p&&p.pubpeer;if(!pp)return null;const t=pp.tier||"clean";if(t==="clean")return null;
+  return {tier:t,emoji:PP_EMOJI[t]||"⚠️",label:PP_LABEL[t]||t,count:pp.count||0,url:pp.url||"",updates:pp.updates||[]};}
+function ppBadge(p){const i=ppInfo(p);if(!i)return"";
+  const tip=i.label+(i.count?" · "+i.count+" comment"+(i.count!==1?"s":""):"")+" — flagged on PubPeer";
+  return `<span class="pppill ${i.tier}" title="${esc(tip)}">${i.emoji} ${esc(i.label)}</span>`;}
+function ppTitle(x){return x.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());}
+function ppBanner(p){const i=ppInfo(p);if(!i)return"";
+  const extra=i.updates.filter(u=>u!=="RETRACTED").map(ppTitle).join(", ");
+  const bits=[i.label,i.count?(i.count+" PubPeer comment"+(i.count!==1?"s":"")):"",extra].filter(Boolean).join(" · ");
+  const link=i.url?`<a href="#" onclick="openPaper('${esc(i.url)}');return false;">View PubPeer thread ↗</a>`:"";
+  return `<div class="ppbanner ${i.tier}"><span class="ppe">${i.emoji}</span><div><b>${esc(bits)}</b>`+
+    `<div class="ppsub">Flagged from PubPeer — read the thread and judge for yourself. The agent flags but never removes a paper.</div></div>${link}</div>`;}
 
 // Registry so a card's full record is reachable by the detail panel. Rebuilt each
 // render() so it never grows unbounded.
@@ -1063,9 +1090,11 @@ function card(p,opts={}){
   const hook=p.pitch||p.hook||"";
   const inc=p.in_corpus?`<span class="src">● in library</span>`:"";
   const id=regCard({...p,_subj:subj,_cls:cls,_corpus:opts.corpus||p.in_corpus||false});
+  const pp=ppBadge(p);
   return `<div class="card" onclick="openDetail('${id}')">
     ${cover(cls,subj,p.title)}${badge(rv)}
     <div class="body">
+      ${pp?`<div class="ppline">${pp}</div>`:""}
       <div class="auth">${esc(authStr(p.authors))}${p.year?" · "+p.year:""}</div>
       <div class="hook">${esc(hook)}</div>
       <div class="src">${esc(p.source||"")} ${inc}</div>
@@ -1126,6 +1155,7 @@ function openDetail(id){
       ${sc?`<div class="scores">${sc}</div>`:""}
     </div>
     <div class="bd">
+      ${ppBanner(p)}
       <div id="dmore"></div>
       ${blurb?`<div class="lab">Why it's interesting</div><div class="blurb">${esc(blurb)}</div>`:""}
       <div class="lab">Abstract</div>

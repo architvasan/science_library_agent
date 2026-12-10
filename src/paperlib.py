@@ -763,6 +763,15 @@ def append_records(subject, records, state):
     """Append a list of final records to the subject's metadata.jsonl and update
     the global seen index. Returns count actually written (after dedup)."""
     os.makedirs(os.path.join(ROOT, subject), exist_ok=True)
+    # PubPeer integrity check — flag (never block) retractions / concerns / comments
+    # before a paper lands in the corpus. Best-effort: any failure leaves records
+    # un-annotated and the write proceeds. Toggle with settings.pubpeer_check.
+    if records and state.get("settings", {}).get("pubpeer_check", True):
+        try:
+            import pubpeer as _pp
+            _pp.annotate_safe(records)
+        except Exception:  # noqa — integrity check must never block a corpus write
+            pass
     seen_global = state.setdefault("seen", {})
     seen_subject = existing_keys(subject)
     written = 0
