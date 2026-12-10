@@ -33,6 +33,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -42,6 +43,8 @@ BATCH_URL = "https://pubpeer.com/v3/publications?devkey=science_library_agent"
 TIMEOUT = 25
 MAX_BATCH = 50          # DOIs per POST
 USER_AGENT = "science_library_agent (paper-agent integrity check)"
+MIN_INTERVAL = 1.5      # min seconds between ANY two requests (PubPeer rate-limits)
+MAX_RETRIES = 5         # on HTTP 429 / 503, with exponential back-off
 
 # Tier vocabulary, most-severe first. `updates[].type` / `.content.type` strings
 # are matched case-insensitively against these sets.
@@ -61,28 +64,54 @@ def _today():
 
 
 # --------------------------------------------------------------------------- fetch
+_last_req = [0.0]        # monotonic timestamp of the last request (process-global throttle)
+
+
+def _throttle():
+    dt = time.monotonic() - _last_req[0]
+    if dt < MIN_INTERVAL:
+        time.sleep(MIN_INTERVAL - dt)
+    _last_req[0] = time.monotonic()
+
+
+def _post(chunk, timeout):
+    """One POST, throttled and retried on 429/503 with back-off (honours Retry-After)."""
+    body = json.dumps({"dois": chunk}).encode("utf-8")
+    delay = 5
+    for attempt in range(MAX_RETRIES):
+        _throttle()
+        req = urllib.request.Request(
+            BATCH_URL, data=body, method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503) and attempt < MAX_RETRIES - 1:
+                ra = (e.headers.get("Retry-After") or "").strip()
+                wait = int(ra) if ra.isdigit() else delay
+                sys.stderr.write(f"[pubpeer] {e.code}; backing off {wait}s\n")
+                time.sleep(min(wait, 90))
+                delay = min(delay * 2, 90)
+                continue
+            raise
+    raise urllib.error.URLError("pubpeer: retries exhausted")
+
+
 def check(dois, timeout=TIMEOUT):
-    """POST a batch of DOIs to PubPeer. Returns {doi_lower: feedback_dict} only for
-    DOIs that HAVE a PubPeer record (others are omitted by the API). Raises on
-    network/parse failure — callers that must not fail use annotate_safe."""
+    """POST DOIs to PubPeer (batched, throttled). Returns {doi_lower: feedback_dict}
+    only for DOIs that HAVE a PubPeer record (others are omitted by the API). Raises
+    on network/parse failure — callers that must not fail use annotate_safe."""
     dois = [str(d).strip() for d in dois if d and str(d).strip()]
     if not dois:
         return {}
     out = {}
     for i in range(0, len(dois), MAX_BATCH):
-        chunk = dois[i:i + MAX_BATCH]
-        body = json.dumps({"dois": chunk}).encode("utf-8")
-        req = urllib.request.Request(
-            BATCH_URL, data=body, method="POST",
-            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
+        data = _post(dois[i:i + MAX_BATCH], timeout)
         for fb in (data.get("feedbacks") or []):
             did = (fb.get("id") or "").strip().lower()
             if did:
                 out[did] = fb
-        if i + MAX_BATCH < len(dois):
-            time.sleep(1.0)                       # be gentle across batches
     return out
 
 
@@ -194,27 +223,38 @@ def backfill(subjects=None, recheck_all=False, batch=MAX_BATCH, sleep=1.0, log=p
             r["pubpeer"] = _clean_mark()
         if not todo and not nodoi:
             continue
+        err = None
+        done = 0
         for i in range(0, len(todo), batch):
             chunk = todo[i:i + batch]
-            found = check([r["doi"] for r in chunk])
+            try:
+                found = check([r["doi"] for r in chunk])
+            except Exception as e:  # noqa — persist progress so far, then stop cleanly
+                err = e
+                break
             for r in chunk:
                 d = (r.get("doi") or "").strip().lower()
                 fb = found.get(d)
                 r["pubpeer"] = assess(fb) if fb else _clean_mark()
                 checked += 1
+                done += 1
                 if r["pubpeer"]["tier"] != "clean":
                     flagged += 1
                     log(f"  ⚑ [{sub}] {r['pubpeer']['tier']}: {r.get('title','')[:70]}")
-            if i + batch < len(todo):
-                time.sleep(sleep)
-        # atomic rewrite
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(tmp, path)
-        updated += len(todo) + len(nodoi)
-        log(f"[{sub}] checked {len(todo)}, marked {len(todo) + len(nodoi)}")
+        # atomic rewrite — persists completed chunks + nodoi marks even on a mid-subject stop
+        if done or nodoi:
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            os.replace(tmp, path)
+            updated += done + len(nodoi)
+        log(f"[{sub}] checked {done}, marked {done + len(nodoi)}"
+            + (f"  — STOPPED: {err!r}" if err else ""))
+        if err:
+            log("[pubpeer] rate-limited or network error — progress saved. "
+                "Re-run `pubpeer.py backfill` to resume where it left off.")
+            break
     return {"subjects": len(subs), "checked": checked,
             "updated": updated, "flagged": flagged}
 
