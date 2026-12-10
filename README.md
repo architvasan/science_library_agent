@@ -195,8 +195,9 @@ look (see [ADR 0003](docs/adr/0003-read-write-dashboard.md)):
   **🛑 Retracted**, **⚠️ Concern raised**, or **💬 Commented** — with a link to the thread, so you
   judge for yourself. Tiers come from PubPeer's structured `updates` (retraction / expression-of-
   concern), not scraped sentiment — the same batch endpoint the official PubPeer browser extension
-  uses, so no scraping or key is needed. Stored per-record as a `pubpeer` field; toggle with
-  `settings.pubpeer_check`. Sweep an existing library with `python src/pubpeer.py backfill`
+  uses, so no scraping or key is needed. Stored per-record as a `pubpeer` field; a **⚠️ Flagged · N**
+  chip in the Library filter bar pulls up every flagged paper at once (grouped by subject). Toggle the
+  check with `settings.pubpeer_check`. Sweep an existing library with `python src/pubpeer.py backfill`
   (add `--all` to re-check everything, e.g. to catch newly-posted retractions).
 
 These write to your library/`subjects.json`/review folder/`state.json` locally; the unattended

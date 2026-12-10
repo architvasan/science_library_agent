@@ -879,6 +879,8 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 .hero .herohint{color:var(--mut);font-size:12px;margin-left:10px}
 .chip.add{background:transparent;border:1px dashed var(--mut);color:var(--mut)}
 .chip.add:hover{color:var(--fg);border-color:var(--fg)}
+.chip.flag{border-color:rgba(240,180,60,.55);color:#f0c45a}
+.chip.flag.on{background:#f0c45a;color:#0b0d10;border-color:#f0c45a;font-weight:600}
 @keyframes spin{to{transform:rotate(360deg)}}
 #refreshBtn .ico{display:inline-block}
 #refreshBtn.busy .ico{animation:spin .6s linear infinite}
@@ -978,7 +980,7 @@ mark{background:#4a3b00;color:#ffe08a;border-radius:2px}
 <div class="modal" id="modal" onclick="if(event.target===this)closeDetail()"></div>
 
 <script>
-let DATA=null, FILTER={q:"",subject:null,cls:null,status:null};
+let DATA=null, FILTER={q:"",subject:null,cls:null,status:null,flagged:null};
 
 const esc=s=>(""+(s==null?"":s)).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 // Open a paper's page. In the native PaperAgent.app window (WKWebView) window.open is
@@ -1320,6 +1322,7 @@ function heroHTML(h){
 
 function matches(p,subj,cls){
   const q=FILTER.q.toLowerCase();
+  if(FILTER.flagged){const pp=p.pubpeer;if(!pp||!pp.tier||pp.tier==="clean")return false;}
   if(FILTER.cls && (p.class||cls)!==FILTER.cls)return false;
   if(FILTER.status){const rv=p.review||{};const st=rv.reviewed?"reviewed":"unread";
     if(FILTER.status==="loved" && (rv.verdict||"").toLowerCase()!=="loved")return false;
@@ -1518,15 +1521,18 @@ function render(){
   const d=DATA; const m=document.getElementById("main"); let h="";
   // chips
   const subs=d.subjects.map(s=>s.name);
-  let chips=`<span class="chip ${!FILTER.cls&&!FILTER.status&&!FILTER.subject?'on':''}" onclick="clearF()">All</span>`;
+  let flaggedN=0;
+  d.subjects.forEach(s=>s.papers.forEach(p=>{const pp=p.pubpeer;if(pp&&pp.tier&&pp.tier!=="clean")flaggedN++;}));
+  let chips=`<span class="chip ${!FILTER.cls&&!FILTER.status&&!FILTER.subject&&!FILTER.flagged?'on':''}" onclick="clearF()">All</span>`;
   chips+=["method","bio"].map(c=>`<span class="chip ${FILTER.cls===c?'on':''}" onclick="setF('cls','${c}')">${c}</span>`).join("");
   chips+=["unread","reviewed","loved"].map(c=>`<span class="chip ${FILTER.status===c?'on':''}" onclick="setF('status','${c}')">${c}</span>`).join("");
+  if(flaggedN)chips+=`<span class="chip flag ${FILTER.flagged?'on':''}" onclick="setF('flagged',true)" title="Papers PubPeer has comments, a concern, or a retraction on">⚠️ Flagged · ${flaggedN}</span>`;
   chips+=subs.map(s=>`<span class="chip ${FILTER.subject===s?'on':''}" onclick="setF('subject','${s}')">${esc(s)}</span>`).join("");
   chips+=`<span class="chip add" onclick="addCategory()">＋ New category</span>`;
   document.getElementById("chips").innerHTML=chips;
 
   if(window.__search){h+=shelf(window.__search.label||("Search: "+(window.__search.query||"")),window.__search.results,{keep:true,empty:"No new papers found."});}
-  if(!FILTER.q && !FILTER.cls && !FILTER.status && !FILTER.subject){
+  if(!FILTER.q && !FILTER.cls && !FILTER.status && !FILTER.subject && !FILTER.flagged){
     h+=heroHTML(d.hero);
     h+=shelf("Picked for you",d.picked);
     h+=shelf("On your reading list",d.reading_list,{empty:"You're all caught up."});
@@ -1536,6 +1542,9 @@ function render(){
   }
   if(FILTER.subject){
     h+=`<div class="catbar">Category <b>${esc(FILTER.subject)}</b> — <button class="sh" onclick="shareCategory(this)" title="Save a shareable HTML + Markdown file of this whole category">⤴ Share category</button></div>`;
+  }
+  if(FILTER.flagged && !FILTER.subject){
+    h+=`<div class="catbar">⚠️ <b>Flagged papers</b> — PubPeer has comments, a concern, or a retraction on these. Open one and click “View PubPeer thread” to judge for yourself; the agent never removes a paper.</div>`;
   }
   // subject shelves (filtered)
   for(const s of d.subjects){
@@ -1557,7 +1566,7 @@ function loadFrontier(){
   }).catch(()=>{el.innerHTML=`<div class="empty">Frontier feed unavailable.</div>`;});
 }
 function setF(k,v){FILTER[k]=FILTER[k]===v?null:v;document.getElementById("q").value="";FILTER.q="";render();}
-function clearF(){FILTER={q:"",subject:null,cls:null,status:null};document.getElementById("q").value="";render();}
+function clearF(){FILTER={q:"",subject:null,cls:null,status:null,flagged:null};document.getElementById("q").value="";render();}
 function doSearch(e){e.preventDefault();const q=document.getElementById("q").value.trim();if(!q)return false;
   doSearchQ(q);return false;}
 // Fetch any results-shelf endpoint and show it at the top (shared by search / random / title / topic).
@@ -1567,7 +1576,7 @@ function showResults(url,loading){
   el.insertAdjacentHTML("afterbegin",`<div class="loading">${loading}</div>`);
   fetch(url).then(r=>r.json()).then(d=>{
     window.__search={label:d.label,query:d.query,results:d.results||[]};
-    FILTER={q:"",subject:null,cls:null,status:null};render();window.scrollTo(0,0);
+    FILTER={q:"",subject:null,cls:null,status:null,flagged:null};render();window.scrollTo(0,0);
   }).catch(e=>{const m=document.getElementById("main");m.innerHTML=`<div class="empty">Request failed: ${esc(""+e)}</div>`;});
 }
 function doSearchQ(q){
