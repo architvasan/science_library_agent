@@ -14,6 +14,16 @@
   "claude_bin": "",
   "_claude_note": "Optional absolute path to the Claude Code CLI. Empty = auto-discover on PATH / common locations.",
 
+  "reason": {
+    "_note": "Which model answers a reasoning question (src/reason.py). Independent of claude_bin above: the campaign that asks and the library that answers are different systems with different budgets. Any OpenAI-compatible endpoint. The API key is NEVER stored here -- set the variable named by api_key_env.",
+    "backend": "openai",
+    "model": "",
+    "base_url": "http://127.0.0.1:61612/v1",
+    "api_key_env": "SLA_REASON_API_KEY",
+    "max_tokens": 4096,
+    "temperature": 0.0
+  },
+
   "n_daily": 10,
   "per_subject": 8,
   "per_source": 40
